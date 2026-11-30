@@ -243,3 +243,32 @@ def test_a_question_array_within_the_limit_is_still_read(
     assert collect_main(["--dry-run", "--questions", str(bank)]) == 0
 
     assert "1 session(s), 2 question(s)" in capsys.readouterr().out
+
+
+#: A line the bank's first character marks as a JSON array but that does not parse. The marker
+#: stands for a question's text: the refusal must not repeat any of the line.
+MARKER = "QUESTION-MARKER-4711"
+UNREADABLE_BANKS = {
+    "unterminated array": f'["{MARKER}", "b"\n'.encode(),
+    "missing comma": f'["{MARKER}" "b"]\n'.encode(),
+    "trailing comma": f'["{MARKER}",]\n'.encode(),
+    "integer past the digit limit": b'["' + MARKER.encode() + b'", ' + b"9" * 5000 + b"]\n",
+    "not UTF-8": b'["' + MARKER.encode() + b'"]\n\xff\xfe\n',
+}
+
+
+@pytest.mark.parametrize("kind", sorted(UNREADABLE_BANKS))
+def test_an_unreadable_question_bank_is_refused_with_the_usual_usage_error(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bank = tmp_path / "bank.txt"
+    bank.write_bytes(UNREADABLE_BANKS[kind])
+
+    with pytest.raises(SystemExit, match="2"):
+        collect_main(["--dry-run", "--questions", str(bank)])
+
+    error = capsys.readouterr().err
+    assert "the question bank could not be read: a line is malformed JSON or not UTF-8" in error
+    assert MARKER not in error
+    assert "Error" not in error.split("error:", 1)[-1]
+    assert "line 1" not in error

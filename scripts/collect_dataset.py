@@ -195,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         sessions = load_questions(args.questions) if args.questions else list(SESSIONS)
     except RecursionError:
         parser.error("the question bank has JSON nesting that is too deep to read")
+    except ValueError:
+        parser.error("the question bank could not be read: a line is malformed JSON or not UTF-8")
 
     settings, _ = resolve(
         {
