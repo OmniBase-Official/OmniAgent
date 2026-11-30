@@ -34,6 +34,9 @@ omniagent.local.toml
 # Throwaway venv used to rehearse CI locally
 .ci-venv/
 
+# Isolated work trees for every role (a clone-local .git/info/exclude line would not cover a fresh clone)
+/.scratch/
+
 # Trained models, adapters, GGUF and the llama.cpp checkout
 models/
 .superpowers/
