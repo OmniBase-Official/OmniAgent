@@ -91,6 +91,7 @@ files = [
     "scripts/promote_model.py",
     "scripts/holdout_eval.py",
     "scripts/session_eval.py",
+    "scripts/ff_guard.py",
     "tests",
 ]
 mypy_path = "scripts"
