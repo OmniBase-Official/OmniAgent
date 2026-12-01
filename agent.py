@@ -444,7 +444,7 @@ class AgentConfig(BaseModel):
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_steps: int = Field(default=8, ge=1, le=50, description="Max ReAct iterations per question.")
     timeout: float = Field(default=180.0, gt=0, description="Per-request timeout in seconds.")
-    verbose: bool = Field(default=True, description="Stream the reasoning trace to the console.")
+    verbose: bool = Field(default=False, description="Stream the reasoning trace to the console.")
     max_retries: int = Field(
         default=2,
         ge=0,

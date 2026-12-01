@@ -324,7 +324,7 @@ python main.py --model qwen2.5-coder:7b --quiet
 | `--base-url` | `http://127.0.0.1:11434/v1` | OpenAI-compatible loopback IP endpoint (env: `OMNIAGENT_BASE_URL`). Hostnames are refused. |
 | `--max-steps` | `8` | Maximum ReAct iterations per question. |
 | `--temperature` | `0.1` | Sampling temperature. Low values keep the format stable. |
-| `--quiet` | off | Hide the Thought/Action/Observation trace. |
+| `--quiet` | on | Hide the Thought/Action/Observation trace (default). Set `verbose = true` under `[defaults]` in `omniagent.toml` or `OMNIAGENT_VERBOSE=true` to opt in to raw console traces. |
 | `--ask` | — | Answer one question and exit. |
 | `--tool` | — | Run one allow-listed deterministic tool without an LLM request. |
 | `--tool-input` | empty | Raw input for `--tool`; JSON object input is accepted for multi-field tools. |
