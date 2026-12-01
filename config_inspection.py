@@ -499,16 +499,9 @@ def _layer_rows(function: ast.FunctionDef, constants: dict[str, str]) -> list[st
     ]
 
 
-def _merge_rows(function: ast.FunctionDef) -> list[str]:
-    append_calls = [
-        node
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "append"
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "layers"
-    ]
+def _merge_loop_evidence(
+    function: ast.FunctionDef,
+) -> tuple[list[str], ast.For, ast.Assign, ast.Assign | ast.AnnAssign]:
     outer_loops: list[ast.For] = [
         node for node in _function_nodes(function)
         if isinstance(node, ast.For)
@@ -570,8 +563,21 @@ def _merge_rows(function: ast.FunctionDef) -> list[str]:
     ):
         raise ValueError("merged must start as an empty dictionary before the loops")
     _validate_merge_loops(function, outer, inner, assignment)
-    abort_rows = _validate_exit_paths(function, outer, append_calls)
+    return (
+        [
+            f"line {outer.lineno}: for {layer_name}, {values_name} in layers",
+            f"line {inner.lineno}: for {field_name}, {value_name} in {ast.unparse(inner.iter)}",
+            f"line {assignment.lineno}: merged[{field_name}] = {value_name}",
+        ],
+        outer,
+        assignment,
+        initializers[0],
+    )
 
+
+def _merge_settings_row(
+    function: ast.FunctionDef, outer: ast.For
+) -> tuple[list[str], ast.Call | None]:
     final_return = next(node for node in ast.walk(function) if isinstance(node, ast.Return))
     settings_calls = [
         node
@@ -583,9 +589,8 @@ def _merge_rows(function: ast.FunctionDef) -> list[str]:
         and (node.end_lineno or node.lineno) < final_return.lineno
     ]
     if isinstance(final_return.value, ast.Name) and final_return.value.id == "merged":
-        settings_row: list[str] = []
-        settings_call = None
-    elif (
+        return [], None
+    if (
         len(settings_calls) == 1
         and not settings_calls[0].args
         and any(
@@ -601,13 +606,28 @@ def _merge_rows(function: ast.FunctionDef) -> list[str]:
         ]
     else:
         raise ValueError("final return must use merged directly or through Settings(**merged)")
-    _validate_merged_mutations(function, assignment, initializers[0], settings_call)
+
+    return settings_row, settings_call
+
+
+def _merge_rows(function: ast.FunctionDef) -> list[str]:
+    append_calls = [
+        node
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "layers"
+    ]
+    loop_rows, outer, assignment, initializer = _merge_loop_evidence(function)
+    abort_rows = _validate_exit_paths(function, outer, append_calls)
+    settings_row, settings_call = _merge_settings_row(function, outer)
+    _validate_merged_mutations(function, assignment, initializer, settings_call)
 
     return [
         "Merge evidence:",
-        f"line {outer.lineno}: for {layer_name}, {values_name} in layers",
-        f"line {inner.lineno}: for {field_name}, {value_name} in {ast.unparse(inner.iter)}",
-        f"line {assignment.lineno}: merged[{field_name}] = {value_name}",
+        *loop_rows,
         (
             "The loops preserve append order; assigning the same dictionary key again "
             "means a later layer overrides an earlier value."

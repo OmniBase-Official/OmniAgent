@@ -117,6 +117,22 @@ def test_config_layer_order_guards_and_merge_overwrite_are_reported(
     assert f"line {cli_line}; unconditional" in report
     assert f"line {merge_line}: merged[field] = value" in report
     assert "later layer overrides an earlier value" in report
+    expected_merge_evidence = "\n".join(
+        [
+            "Merge evidence:",
+            f"line {_source_line('    for name, values in layers:')}: for name, values in layers",
+            (
+                f"line {_source_line('        for field, value in values.items():')}: "
+                "for field, value in values.items()"
+            ),
+            f"line {merge_line}: merged[field] = value",
+            (
+                "The loops preserve append order; assigning the same dictionary key again "
+                "means a later layer overrides an earlier value."
+            ),
+        ]
+    )
+    assert expected_merge_evidence in report
 
 
 def test_config_precedence_does_not_echo_requested_filename(
