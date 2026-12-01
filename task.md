@@ -67,3 +67,12 @@ Improve infrastructure readability and maintainability in an isolated worktree f
 - A sandbox TOCTOU race was identified statically, but `sandbox.py` documents concurrent workspace writers as outside the supported threat model; do not report it as a confirmed vulnerability without an explicit scope change and deterministic reproduction.
 - Confirmed Medium stdout disclosure: verbose Thought/Action/Observation tracing was enabled by default. The current local fix disables it by default in `AgentConfig` and `Settings`; `verbose = true` in the `[defaults]` config section or `OMNIAGENT_VERBOSE=true` remains an explicit opt-in. Regression test passed and was mutation-checked; independent SE review confirmed the change, and mypy passed on 49 source files.
 - Scale note: conversation history grows for the duration of a session and is repeatedly budget-fitted. This is a future single-session scalability improvement, not a reproduced security bug; preserve conversation behavior with characterization tests before adding retention limits.
+
+## Current task: agent.py and tools.py module boundaries
+- Status: DONE. Moved pure context-budget helpers from `agent.py` to `agent_context.py`, and pure model/CLI AST checks from `tools.py` to `model_cli_inspection.py`; compatibility imports remain in the original modules.
+- `ARCHITECTURE.md` and `pyproject.toml` list the new boundaries and flat-layout modules. Workspace reads, tool registry, dispatch, and ReAct orchestration remain in their existing modules.
+- Verification: moved functions match their original AST; compatibility identity checks pass; focused tests pass (80 passed, 1 skipped); full pytest passes (858 passed, 10 skipped); Ruff passes; mypy passes for 51 source files; `git diff --check` passes.
+- ROOT/DESIGN: extract pure helpers and AST analysis without changing behavior or caller names.
+- BLAST RADIUS: `agent.py`, `tools.py`, two extracted modules, `pyproject.toml`, `ARCHITECTURE.md`, and this task record.
+- EDGE CASES: import cycles, compatibility identity, AST source-shape evidence, config parsing, context caps, and Windows worktree imports.
+- Next: review the exact current diff; do not commit or push until the owner approves its current fingerprint.

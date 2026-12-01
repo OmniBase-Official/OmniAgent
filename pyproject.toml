@@ -45,12 +45,14 @@ training = [
 # Flat layout: the agent is a handful of top-level modules, not a package.
 py-modules = [
     "agent",
+    "agent_context",
     "agent_parser",
     "calculator",
     "main",
     "tools",
     "tool_input_values",
     "config_inspection",
+    "model_cli_inspection",
     "trajectory_utils",
     "observability",
     "export_dataset",
@@ -69,8 +71,10 @@ python_version = "3.12"
 # training stack, which CI does not install.
 files = [
     "agent.py",
+    "agent_context.py",
     "main.py",
     "tools.py",
+    "model_cli_inspection.py",
     "config_inspection.py",
     "trajectory_utils.py",
     "observability.py",
@@ -182,7 +186,7 @@ ignore = [
 ban-relative-imports = "all"
 
 [tool.ruff.lint.isort]
-known-first-party = ["agent", "agent_parser", "calculator", "config", "export_dataset", "main", "observability", "sandbox", "tool_input_values", "tools", "validate_dataset", "tests"]
+known-first-party = ["agent", "agent_context", "agent_parser", "calculator", "config", "export_dataset", "main", "model_cli_inspection", "observability", "sandbox", "tool_input_values", "tools", "validate_dataset", "tests"]
 
 # --------------------------------------------------------------------------- #
 # pytest

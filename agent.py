@@ -34,6 +34,20 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel, Field, field_validator
 
 import observability as obs
+from agent_context import (
+    _CHARS_PER_TOKEN,
+    _CLIPPED,
+    _DISCARDED_REPLY,
+    _ELIDED,
+    _estimate_tokens,
+)
+from agent_context import (
+    _MESSAGE_OVERHEAD_TOKENS as _MESSAGE_OVERHEAD_TOKENS,  # noqa: PLC0414
+)
+from agent_context import OBSERVATION_CAPPED_NOTE as OBSERVATION_CAPPED_NOTE  # noqa: PLC0414
+from agent_context import (
+    cap_observation as cap_observation,  # noqa: PLC0414 - Preserve the public agent import.
+)
 from agent_parser import _BLOCK_START_RE
 from agent_parser import Step as Step  # noqa: PLC0414 - Explicit compatibility re-export for mypy.
 from agent_parser import parse_reply as _parse
@@ -241,10 +255,10 @@ def validate_openai_client_endpoint(client: object) -> str:
 
 
 def _same_bound_method(first: Callable[..., Any], second: Callable[..., Any]) -> bool:
-    return (
-        getattr(first, "__self__", None) is getattr(second, "__self__", None)
-        and getattr(first, "__func__", None) is getattr(second, "__func__", None)
-    )
+    return getattr(first, "__self__", None) is getattr(second, "__self__", None) and getattr(
+        first, "__func__", None
+    ) is getattr(second, "__func__", None)
+
 
 SYSTEM_PROMPT_TEMPLATE = """You are OmniAgent, a careful reasoning assistant that solves tasks by \
 thinking step by step and calling tools.
@@ -335,9 +349,6 @@ _HTTP_NOT_FOUND = 404
 _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
-
-
-
 # --------------------------------------------------------------------------- #
 # message constructors
 # --------------------------------------------------------------------------- #
@@ -347,82 +358,6 @@ _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
 #: Stands in for an earlier tool interaction dropped to fit the window.
-_ELIDED = "[earlier tool interaction omitted]"
-
-#: Marks the newest message when even that had to be cut back.
-_CLIPPED = "\n[clipped to fit the context window]"
-
-#: Characters per token. Crude on purpose: the point is to stay clear of the
-#: limit, not to match the tokeniser, which we cannot run from here anyway.
-_CHARS_PER_TOKEN = 4
-
-#: Per-message overhead the chat format adds around the content.
-_MESSAGE_OVERHEAD_TOKENS = 4
-
-
-def _estimate_tokens(message: ChatCompletionMessageParam) -> int:
-    content = message.get("content") or ""
-    return len(str(content)) // _CHARS_PER_TOKEN + _MESSAGE_OVERHEAD_TOKENS
-
-
-#: Stands in for a reply the loop threw away for breaking format. Short on
-#: purpose: it has to carry no facts of its own.
-_DISCARDED_REPLY = "(this reply was discarded: it did not follow the required format)"
-
-#: Appended when one observation had to be shortened. Worded so it cannot be
-#: mistaken for part of the tool's own output, and carrying no count of its
-#: own: capped, a file read ended "34 of 258 lines shown" while the answer to
-#: "how many lines does it have" sat 33 lines further up, so this note was
-#: handing the model two wrong candidates at the moment it had to pick a
-#: number. The full observation is in the log either way.
-#:
-#: It also has to say what cannot be concluded from it. Told only that output
-#: was dropped, the model read agent.py three times, saw the capped head each
-#: time, and answered that the word 'budget' is not used anywhere in the file
-#: -- it is on the line that computes the context budget. Truncation that does
-#: not carry its own consequence turns into a confident false negative.
-OBSERVATION_CAPPED_NOTE = (
-    "\n[observation capped: the rest of this output was not shown, so nothing here "
-    "rules out what the hidden part contains. To decide whether something appears "
-    "in a file, search the whole file instead of reading the start of it.]"
-)
-
-
-def cap_observation(observation: str, max_tokens: int) -> str:
-    """Shorten one observation so it cannot crowd out the rest of the prompt.
-
-    The budget trimmer only acts once the whole prompt exceeds the window. An
-    observation can sit far below that and still dominate: asked for a line
-    count, the fine-tune read the whole 257-line file, and that one observation
-    took 71% of a 5,091-token prompt against a 16,384-token window. Nothing was
-    over budget, so nothing was trimmed -- and the model then continued the
-    file's text instead of the format. One empty reply, one Thought lifted
-    verbatim from the file's own docstring, and a call to get_current_time that
-    nobody had asked for, whose result reached the final answer.
-
-    The head is kept, because that is where a tool puts the summary line that
-    often answers the question on its own.
-    """
-    limit = max_tokens * _CHARS_PER_TOKEN
-    if len(observation) <= limit:
-        return observation
-
-    lines = observation.splitlines()
-    kept: list[str] = []
-    used = 0
-    for line in lines:
-        if used + len(line) + 1 > limit:
-            break
-        kept.append(line)
-        used += len(line) + 1
-
-    if not kept:
-        # One unbroken line: a minified file, or a long error. Cut it anyway.
-        return observation[:limit] + OBSERVATION_CAPPED_NOTE
-
-    return "\n".join(kept) + OBSERVATION_CAPPED_NOTE
-
-
 def _system(content: str) -> ChatCompletionMessageParam:
     return {"role": "system", "content": content}
 
@@ -493,8 +428,6 @@ class AgentConfig(BaseModel):
         return validate_loopback_url(value)
 
 
-
-
 class AgentError(RuntimeError):
     """Raised when the loop cannot continue (e.g. the model is unreachable)."""
 
@@ -513,8 +446,6 @@ def model_is_installed(requested: str, available: Iterable[str]) -> bool:
     if wanted.endswith(":latest"):
         candidates.add(wanted.removesuffix(":latest"))
     return any(name in candidates for name in available)
-
-
 
 
 def _is_config_precedence_request(question: str) -> bool:
@@ -536,12 +467,6 @@ def _is_model_cli_compound_request(question: str) -> bool:
     has_cli = "cli" in normalized or "command line" in normalized
     has_override = "override" in normalized or "overrides" in normalized
     return has_default_model and has_cli and has_override
-
-
-
-
-
-
 
 
 class ReActAgent:
@@ -568,9 +493,10 @@ class ReActAgent:
         self._print = printer
         self._before_model_request = before_model_request
         self.workspace = workspace
-        self.allowed_tools = frozenset(
-            FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
-        ) & FIXED_TOOL_ALLOWLIST
+        self.allowed_tools = (
+            frozenset(FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools)
+            & FIXED_TOOL_ALLOWLIST
+        )
         requested_capabilities = allowed_capabilities
         if requested_capabilities is None:
             requested_capabilities = (
@@ -606,9 +532,7 @@ class ReActAgent:
             # The exporter replays this verbatim as the system turn, and the
             # digest tells runs made with different prompts apart.
             system_prompt=self.system_prompt,
-            system_prompt_sha256=hashlib.sha256(
-                self.system_prompt.encode("utf-8")
-            ).hexdigest(),
+            system_prompt_sha256=hashlib.sha256(self.system_prompt.encode("utf-8")).hexdigest(),
         )
 
     # -- public API -------------------------------------------------------- #
@@ -774,9 +698,7 @@ class ReActAgent:
     ) -> str:
         missing_capabilities = set(_CONFIG_PRECEDENCE_CAPABILITIES - self.allowed_tools)
         if wants_model_cli:
-            missing_capabilities.update(
-                _MODEL_CLI_CAPABILITIES - self.allowed_capabilities
-            )
+            missing_capabilities.update(_MODEL_CLI_CAPABILITIES - self.allowed_capabilities)
         step = Step(
             thought="Use static configuration precedence inspection.",
             action="inspect_config_precedence",
@@ -948,9 +870,7 @@ class ReActAgent:
             return [dict(system), *(dict(m) for m in kept_history), *pad]
 
         def total() -> int:
-            return sum(
-                _estimate_tokens(cast("ChatCompletionMessageParam", m)) for m in assembled()
-            )
+            return sum(_estimate_tokens(cast("ChatCompletionMessageParam", m)) for m in assembled())
 
         original = total()
         if original <= budget:
