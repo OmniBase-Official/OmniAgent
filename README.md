@@ -722,33 +722,6 @@ workflow was rehearsed locally in a throwaway virtualenv holding only
 - `openai` and `pydantic` — see [`pyproject.toml`](pyproject.toml)
   (`requirements.txt` is kept as a mirror for `pip install -r`)
 
-## Coding time
-
-<!--START_SECTION:waka-->
-
-```txt
-From: 17 May 2026 - To: 30 October 2026
-
-Markdown          87 hrs 38 mins        █████████▓░░░░░░░░░░░░░░░   38.35 %
-Python            80 hrs 34 mins        ████████▓░░░░░░░░░░░░░░░░   35.26 %
-Other             14 hrs 51 mins        █▓░░░░░░░░░░░░░░░░░░░░░░░   06.50 %
-TypeScript        13 hrs 8 mins         █▒░░░░░░░░░░░░░░░░░░░░░░░   05.75 %
-Bash              9 hrs 5 mins          █░░░░░░░░░░░░░░░░░░░░░░░░   03.98 %
-Text              4 hrs 53 mins         ▓░░░░░░░░░░░░░░░░░░░░░░░░   02.14 %
-YAML              3 hrs 58 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.74 %
-TOML              2 hrs 2 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.89 %
-JSON              1 hr 55 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.84 %
-C++               1 hr 32 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.67 %
-```
-
-<!--END_SECTION:waka-->
-
-The [WakaTime workflow](.github/workflows/waka-readme.yml) updates this section
-daily at 00:00 UTC (07:00 in Thailand), or when triggered manually from GitHub
-Actions. Add your WakaTime API key as the repository Actions secret
-`WAKATIME_API_KEY` before running it. It displays account-wide, all-time coding
-statistics for up to ten languages.
-
 **Contributing and security:** see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License

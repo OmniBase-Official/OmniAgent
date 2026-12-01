@@ -42,7 +42,7 @@ Spot-checked at `ae5cd95` rather than taken from the drafts:
 | six model-facing tools | `python -c "import tools; print(list(tools.TOOLS))"` | `calculate`, `get_current_time`, `file_info`, `read_file`, `list_directory`, `search_text` |
 | loopback default, not enforced | `agent.py:34` | `DEFAULT_BASE_URL = "http://localhost:11434/v1"` — a default. Enforcement is brief 14, in flight |
 | `pyproject.toml` ships flat modules | `pyproject.toml:46` | eight `py-modules`, no package |
-| the two workflows | `ls .github/workflows/` | `ci.yml`, `waka-readme.yml` |
+| the two workflows | `ls .github/workflows/` | `ci.yml`, `waka-readme.yml` (at this baseline; the second was removed later, see `CHANGELOG.md`) |
 
 **What is stale is the ground underneath them.** The owner approved
 [the agentic MVP contract](security/agentic-mvp-contract-2026-11-03.md) on

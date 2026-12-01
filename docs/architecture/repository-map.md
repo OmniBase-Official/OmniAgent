@@ -32,7 +32,7 @@ document for the package move in their place.
 | `notebooks/train_omniagent_lora.ipynb` | Generated training interface. Regenerate from the generator; never edit in place. |
 | `docs/` | Public guides, generated demo material, PM briefs and records, the threat model, the contract, and (from ADR-0001) `docs/architecture/`. |
 | `.github/workflows/ci.yml` | Hosted lint, type-check and test gates, after an **editable** install — which is why it cannot see the ADR-0002 defect. |
-| `.github/workflows/waka-readme.yml` | Scheduled README update through a third-party action at `@master`, with a secret and `contents: write`. |
+| `.github/workflows/waka-readme.yml` | Removed after this baseline (see `CHANGELOG.md`); `ci.yml` is the only workflow here now. |
 | `pyproject.toml` | Packaging and all three static-analysis path lists. **The module list is maintained in three places and two of them disagree** (ADR-0002). |
 | `requirements.txt`, `LICENSE`, `README.md`, `NEXT_CHAT.md` | Contributor entry points. `README.md:7` claims "Nothing leaves localhost", which is too broad; `NEXT_CHAT.md` is 1,101 lines and half superseded. |
 | `data/`, `models/` | Referenced by source and docs, **absent from `git ls-tree HEAD`.** Operator-managed local locations; assume nothing about their contents or provenance. |
