@@ -72,7 +72,7 @@ class Settings(BaseModel):
     log_file: Path | None = Field(default=None)
     log_level: str = Field(default="INFO")
     log_console: bool = Field(default=False)
-    verbose: bool = Field(default=True)
+    verbose: bool = Field(default=False)
 
     @field_validator("log_file")
     @classmethod

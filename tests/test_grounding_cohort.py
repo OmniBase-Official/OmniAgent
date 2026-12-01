@@ -1271,7 +1271,7 @@ def test_the_cohort_never_constructs_a_real_client(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_cohort_runs_the_agent_with_no_retries_and_nothing_printed() -> None:
-    """The agent's own defaults are two retries and verbose on."""
+    """The agent's own defaults are two retries and verbose off."""
     fake = FakeOpenAI(replies=_grounded_script(repeats=1))
 
     result = run_cohort(

@@ -146,7 +146,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--quiet",
         action="store_true",
         default=None,
-        help="Hide the Thought/Action/Observation trace.",
+        help="Hide the Thought/Action/Observation trace (default).",
     )
     args = parser.parse_args(argv)
     if args.tool_input and args.tool is None:

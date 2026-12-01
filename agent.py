@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import logging
-import re
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
@@ -35,11 +34,27 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel, Field, field_validator
 
 import observability as obs
+from agent_context import (
+    _CHARS_PER_TOKEN,
+    _CLIPPED,
+    _DISCARDED_REPLY,
+    _ELIDED,
+    _estimate_tokens,
+)
+from agent_context import (
+    _MESSAGE_OVERHEAD_TOKENS as _MESSAGE_OVERHEAD_TOKENS,  # noqa: PLC0414
+)
+from agent_context import OBSERVATION_CAPPED_NOTE as OBSERVATION_CAPPED_NOTE  # noqa: PLC0414
+from agent_context import (
+    cap_observation as cap_observation,  # noqa: PLC0414 - Preserve the public agent import.
+)
+from agent_parser import _BLOCK_START_RE
+from agent_parser import Step as Step  # noqa: PLC0414 - Explicit compatibility re-export for mypy.
+from agent_parser import parse_reply as _parse
 from sandbox import Workspace, workspace_scope
 from tools import (
     FIXED_INTERNAL_CAPABILITY_ALLOWLIST,
     FIXED_TOOL_ALLOWLIST,
-    NO_ARG_INPUTS,
     TOOLS,
     describe_tools,
     inspect_default_model_cli,
@@ -240,10 +255,10 @@ def validate_openai_client_endpoint(client: object) -> str:
 
 
 def _same_bound_method(first: Callable[..., Any], second: Callable[..., Any]) -> bool:
-    return (
-        getattr(first, "__self__", None) is getattr(second, "__self__", None)
-        and getattr(first, "__func__", None) is getattr(second, "__func__", None)
-    )
+    return getattr(first, "__self__", None) is getattr(second, "__self__", None) and getattr(
+        first, "__func__", None
+    ) is getattr(second, "__func__", None)
+
 
 SYSTEM_PROMPT_TEMPLATE = """You are OmniAgent, a careful reasoning assistant that solves tasks by \
 thinking step by step and calling tools.
@@ -326,48 +341,12 @@ Thought: I have the answer.
 Final Answer: Half of 36 is 18.
 """
 
-# Parsing patterns. DOTALL on the tail captures multi-line inputs/answers.
-_FINAL_ANSWER_RE = re.compile(r"Final\s*Answer\s*:\s*(.*)", re.IGNORECASE | re.DOTALL)
-_THOUGHT_RE = re.compile(
-    r"Thought\s*:\s*(.*?)(?=\n\s*(?:Action|Final\s*Answer|Observation)\s*:|\Z)",
-    re.IGNORECASE | re.DOTALL,
-)
-_ACTION_RE = re.compile(r"Action\s*:\s*([^\n]+)", re.IGNORECASE)
-
-#: Lines that begin a new ReAct block, and therefore end a Final Answer. The
-#: capture for the answer is DOTALL, so without this it runs to the end of the
-#: reply: in a session where history had accumulated, the agent answered a
-#: question with the raw text "Thought: I need to calculate 2480 * 15% and then
-#: multiply that result by 3.\nAction: calculate" -- an earlier question's plan,
-#: recycled, and shown to the user as prose.
-_BLOCK_START_RE = re.compile(
-    r"^[^\S\n]*(?:Thought|Action|Action\s*Input|Observation|Final\s*Answer)\s*:",
-    re.IGNORECASE | re.MULTILINE,
-)
-_ACTION_INPUT_RE = re.compile(
-    r"Action\s*Input\s*:\s*(.*?)(?=\n\s*(?:Thought|Action|Observation|Final\s*Answer)\s*:|\Z)",
-    re.IGNORECASE | re.DOTALL,
-)
-# "calculate(2 + 2)" written on the Action line instead of split across two lines.
-_INLINE_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$", re.DOTALL)
-
-_BRACKET_PAIRS = {"()", "<>", "[]"}
-
-#: Shortest string that can still be a quoted or bracketed wrapper.
-_MIN_WRAPPED_LENGTH = 2
-
 #: Ollama answers an unknown model tag with a 404.
 _HTTP_NOT_FOUND = 404
 
 #: Status codes worth trying again: the server is busy or briefly unwell, not
 #: wrong. A 404 for a missing model tag will never fix itself, so it is absent.
 _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
-
-
-def _is_wrapped(value: str) -> bool:
-    """True when the value is long enough to carry a matching pair of delimiters."""
-    return len(value) >= _MIN_WRAPPED_LENGTH
-
 
 
 # --------------------------------------------------------------------------- #
@@ -379,82 +358,6 @@ def _is_wrapped(value: str) -> bool:
 
 
 #: Stands in for an earlier tool interaction dropped to fit the window.
-_ELIDED = "[earlier tool interaction omitted]"
-
-#: Marks the newest message when even that had to be cut back.
-_CLIPPED = "\n[clipped to fit the context window]"
-
-#: Characters per token. Crude on purpose: the point is to stay clear of the
-#: limit, not to match the tokeniser, which we cannot run from here anyway.
-_CHARS_PER_TOKEN = 4
-
-#: Per-message overhead the chat format adds around the content.
-_MESSAGE_OVERHEAD_TOKENS = 4
-
-
-def _estimate_tokens(message: ChatCompletionMessageParam) -> int:
-    content = message.get("content") or ""
-    return len(str(content)) // _CHARS_PER_TOKEN + _MESSAGE_OVERHEAD_TOKENS
-
-
-#: Stands in for a reply the loop threw away for breaking format. Short on
-#: purpose: it has to carry no facts of its own.
-_DISCARDED_REPLY = "(this reply was discarded: it did not follow the required format)"
-
-#: Appended when one observation had to be shortened. Worded so it cannot be
-#: mistaken for part of the tool's own output, and carrying no count of its
-#: own: capped, a file read ended "34 of 258 lines shown" while the answer to
-#: "how many lines does it have" sat 33 lines further up, so this note was
-#: handing the model two wrong candidates at the moment it had to pick a
-#: number. The full observation is in the log either way.
-#:
-#: It also has to say what cannot be concluded from it. Told only that output
-#: was dropped, the model read agent.py three times, saw the capped head each
-#: time, and answered that the word 'budget' is not used anywhere in the file
-#: -- it is on the line that computes the context budget. Truncation that does
-#: not carry its own consequence turns into a confident false negative.
-OBSERVATION_CAPPED_NOTE = (
-    "\n[observation capped: the rest of this output was not shown, so nothing here "
-    "rules out what the hidden part contains. To decide whether something appears "
-    "in a file, search the whole file instead of reading the start of it.]"
-)
-
-
-def cap_observation(observation: str, max_tokens: int) -> str:
-    """Shorten one observation so it cannot crowd out the rest of the prompt.
-
-    The budget trimmer only acts once the whole prompt exceeds the window. An
-    observation can sit far below that and still dominate: asked for a line
-    count, the fine-tune read the whole 257-line file, and that one observation
-    took 71% of a 5,091-token prompt against a 16,384-token window. Nothing was
-    over budget, so nothing was trimmed -- and the model then continued the
-    file's text instead of the format. One empty reply, one Thought lifted
-    verbatim from the file's own docstring, and a call to get_current_time that
-    nobody had asked for, whose result reached the final answer.
-
-    The head is kept, because that is where a tool puts the summary line that
-    often answers the question on its own.
-    """
-    limit = max_tokens * _CHARS_PER_TOKEN
-    if len(observation) <= limit:
-        return observation
-
-    lines = observation.splitlines()
-    kept: list[str] = []
-    used = 0
-    for line in lines:
-        if used + len(line) + 1 > limit:
-            break
-        kept.append(line)
-        used += len(line) + 1
-
-    if not kept:
-        # One unbroken line: a minified file, or a long error. Cut it anyway.
-        return observation[:limit] + OBSERVATION_CAPPED_NOTE
-
-    return "\n".join(kept) + OBSERVATION_CAPPED_NOTE
-
-
 def _system(content: str) -> ChatCompletionMessageParam:
     return {"role": "system", "content": content}
 
@@ -476,7 +379,7 @@ class AgentConfig(BaseModel):
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_steps: int = Field(default=8, ge=1, le=50, description="Max ReAct iterations per question.")
     timeout: float = Field(default=180.0, gt=0, description="Per-request timeout in seconds.")
-    verbose: bool = Field(default=True, description="Stream the reasoning trace to the console.")
+    verbose: bool = Field(default=False, description="Stream the reasoning trace to the console.")
     max_retries: int = Field(
         default=2,
         ge=0,
@@ -525,17 +428,6 @@ class AgentConfig(BaseModel):
         return validate_loopback_url(value)
 
 
-class Step(BaseModel):
-    """One iteration of the loop, kept for inspection and testing."""
-
-    thought: str = ""
-    action: str | None = None
-    action_input: str | None = None
-    observation: str | None = None
-    final_answer: str | None = None
-    raw: str = ""
-
-
 class AgentError(RuntimeError):
     """Raised when the loop cannot continue (e.g. the model is unreachable)."""
 
@@ -554,58 +446,6 @@ def model_is_installed(requested: str, available: Iterable[str]) -> bool:
     if wanted.endswith(":latest"):
         candidates.add(wanted.removesuffix(":latest"))
     return any(name in candidates for name in available)
-
-
-def _parse(text: str) -> Step:
-    """Turn one raw model reply into a structured :class:`Step`."""
-    step = Step(raw=text)
-
-    thought = _THOUGHT_RE.search(text)
-    if thought:
-        step.thought = thought.group(1).strip()
-
-    final = _FINAL_ANSWER_RE.search(text)
-    if final:
-        answer = _answer_only(final.group(1))
-        if answer:
-            step.final_answer = answer
-            return step
-        # A Final Answer marker followed straight by another block is not an
-        # answer, so nothing is presented as one. Falling through honours what
-        # the model was actually doing -- carrying on -- and a reply with no
-        # Action either reaches the loop's format correction instead.
-
-    action = _ACTION_RE.search(text)
-    if not action:
-        return step
-
-    name = action.group(1).strip().strip("`*[] ").rstrip(".")
-    raw_input_match = _ACTION_INPUT_RE.search(text)
-    raw_input = raw_input_match.group(1) if raw_input_match else ""
-
-    # Tolerate "Action: calculate(2 + 2)" by unpacking the call itself.
-    inline = _INLINE_CALL_RE.match(name)
-    if inline:
-        name = inline.group(1)
-        if not raw_input.strip():
-            raw_input = inline.group(2)
-
-    if _names_the_marker(name):
-        # The model put the marker in the slot it has been taught to put a verb
-        # in. Measured on the demo path: "Thought: I have found where 'budget'
-        # is used in agent.py\nAction: Final Answer" dispatched a tool called
-        # "Final Answer", logged tool.unknown, and spent a step on nothing.
-        # With no Action Input there is no answer to take, so this falls
-        # through to the loop's format correction rather than promoting the
-        # Thought, which would be inventing one.
-        answer = _answer_only(raw_input)
-        if answer:
-            step.final_answer = answer
-        return step
-
-    step.action = name
-    step.action_input = _clean_action_input(raw_input)
-    return step
 
 
 def _is_config_precedence_request(question: str) -> bool:
@@ -627,42 +467,6 @@ def _is_model_cli_compound_request(question: str) -> bool:
     has_cli = "cli" in normalized or "command line" in normalized
     has_override = "override" in normalized or "overrides" in normalized
     return has_default_model and has_cli and has_override
-
-
-def _names_the_marker(action: str) -> bool:
-    """Whether an Action names the final-answer marker rather than a tool."""
-    return "".join(c for c in action.lower() if c.isalnum()) == "finalanswer"
-
-
-def _answer_only(captured: str) -> str:
-    """The answer, cut before any further block the model wrote after it.
-
-    A newline does not end an answer -- answers run to several lines -- but a
-    line opening with Thought, Action, Observation or another Final Answer does.
-    """
-    nxt = _BLOCK_START_RE.search(captured)
-    return (captured[: nxt.start()] if nxt else captured).strip()
-
-
-def _clean_action_input(raw: str) -> str:
-    """Strip the decorations small models like to add around tool arguments."""
-    value = raw.strip()
-    if value.startswith("```"):
-        value = re.sub(r"^```[a-zA-Z0-9_+-]*\n?", "", value)
-        value = re.sub(r"\n?```$", "", value).strip()
-    value = value.strip("`").strip()
-    if _is_wrapped(value) and value[0] in "\"'":
-        value = value[1:-1].strip()
-    if value.lower() in NO_ARG_INPUTS:
-        return ""
-    # Small models like to wrap the placeholder: "(none)", "<none>", "[none]".
-    if (
-        _is_wrapped(value)
-        and value[0] + value[-1] in _BRACKET_PAIRS
-        and value[1:-1].strip().lower() in NO_ARG_INPUTS
-    ):
-        return ""
-    return value
 
 
 class ReActAgent:
@@ -689,9 +493,10 @@ class ReActAgent:
         self._print = printer
         self._before_model_request = before_model_request
         self.workspace = workspace
-        self.allowed_tools = frozenset(
-            FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
-        ) & FIXED_TOOL_ALLOWLIST
+        self.allowed_tools = (
+            frozenset(FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools)
+            & FIXED_TOOL_ALLOWLIST
+        )
         requested_capabilities = allowed_capabilities
         if requested_capabilities is None:
             requested_capabilities = (
@@ -727,9 +532,7 @@ class ReActAgent:
             # The exporter replays this verbatim as the system turn, and the
             # digest tells runs made with different prompts apart.
             system_prompt=self.system_prompt,
-            system_prompt_sha256=hashlib.sha256(
-                self.system_prompt.encode("utf-8")
-            ).hexdigest(),
+            system_prompt_sha256=hashlib.sha256(self.system_prompt.encode("utf-8")).hexdigest(),
         )
 
     # -- public API -------------------------------------------------------- #
@@ -895,9 +698,7 @@ class ReActAgent:
     ) -> str:
         missing_capabilities = set(_CONFIG_PRECEDENCE_CAPABILITIES - self.allowed_tools)
         if wants_model_cli:
-            missing_capabilities.update(
-                _MODEL_CLI_CAPABILITIES - self.allowed_capabilities
-            )
+            missing_capabilities.update(_MODEL_CLI_CAPABILITIES - self.allowed_capabilities)
         step = Step(
             thought="Use static configuration precedence inspection.",
             action="inspect_config_precedence",
@@ -1069,9 +870,7 @@ class ReActAgent:
             return [dict(system), *(dict(m) for m in kept_history), *pad]
 
         def total() -> int:
-            return sum(
-                _estimate_tokens(cast("ChatCompletionMessageParam", m)) for m in assembled()
-            )
+            return sum(_estimate_tokens(cast("ChatCompletionMessageParam", m)) for m in assembled())
 
         original = total()
         if original <= budget:
