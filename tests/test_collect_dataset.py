@@ -272,3 +272,51 @@ def test_an_unreadable_question_bank_is_refused_with_the_usual_usage_error(
     assert MARKER not in error
     assert "Error" not in error.split("error:", 1)[-1]
     assert "line 1" not in error
+
+
+#: Stands for a path the caller typed. A refusal must say what happened, not repeat the path.
+PATH_MARKER = "BANK-PATH-4711"
+OPEN_FAILURE = "the question bank file could not be opened or read"
+
+
+def refused_bank_error(bank: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    with pytest.raises(SystemExit, match="2"):
+        collect_main(["--dry-run", "--questions", str(bank)])
+    return capsys.readouterr().err
+
+
+def assert_fixed_open_failure(error: str) -> None:
+    assert OPEN_FAILURE in error
+    assert PATH_MARKER not in error
+    assert "Errno" not in error
+    assert "Error" not in error.split("error:", 1)[-1]
+
+
+def test_a_missing_question_bank_is_refused_with_the_usual_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert_fixed_open_failure(refused_bank_error(tmp_path / f"{PATH_MARKER}.txt", capsys))
+
+
+def test_a_directory_given_as_the_question_bank_is_refused_the_same_way(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bank = tmp_path / PATH_MARKER
+    bank.mkdir()
+
+    assert_fixed_open_failure(refused_bank_error(bank, capsys))
+
+
+def test_a_question_bank_the_caller_may_not_read_is_refused_the_same_way(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulated: a permission error cannot be set up portably, so the read itself fails."""
+    bank = tmp_path / f"{PATH_MARKER}.txt"
+    bank.write_text('["first"]\n', encoding="utf-8")
+
+    def denied(self: Path, *_args: object, **_kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "read_text", denied)
+
+    assert_fixed_open_failure(refused_bank_error(bank, capsys))
