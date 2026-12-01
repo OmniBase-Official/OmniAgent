@@ -733,18 +733,18 @@ workflow was rehearsed locally in a throwaway virtualenv holding only
 <!--START_SECTION:waka-->
 
 ```txt
-From: 17 May 2026 - To: 30 October 2026
+From: 17 May 2026 - To: 30 November 2026
 
-Markdown          87 hrs 38 mins        █████████▓░░░░░░░░░░░░░░░   38.35 %
-Python            80 hrs 34 mins        ████████▓░░░░░░░░░░░░░░░░   35.26 %
-Other             14 hrs 51 mins        █▓░░░░░░░░░░░░░░░░░░░░░░░   06.50 %
-TypeScript        13 hrs 8 mins         █▒░░░░░░░░░░░░░░░░░░░░░░░   05.75 %
-Bash              9 hrs 5 mins          █░░░░░░░░░░░░░░░░░░░░░░░░   03.98 %
-Text              4 hrs 53 mins         ▓░░░░░░░░░░░░░░░░░░░░░░░░   02.14 %
-YAML              3 hrs 58 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.74 %
-TOML              2 hrs 2 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.89 %
-JSON              1 hr 55 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.84 %
-C++               1 hr 32 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.67 %
+Python            154 hrs 30 mins       ██████████▒░░░░░░░░░░░░░░   41.59 %
+Markdown          134 hrs 36 mins       █████████░░░░░░░░░░░░░░░░   36.24 %
+Other             22 hrs 1 min          █▒░░░░░░░░░░░░░░░░░░░░░░░   05.93 %
+TypeScript        14 hrs 4 mins         █░░░░░░░░░░░░░░░░░░░░░░░░   03.79 %
+Bash              10 hrs 5 mins         ▓░░░░░░░░░░░░░░░░░░░░░░░░   02.72 %
+YAML              6 hrs 50 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.84 %
+Text              6 hrs 7 mins          ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.65 %
+PowerShell        4 hrs 33 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.23 %
+TOML              4 hrs 14 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   01.14 %
+JSON              2 hrs 28 mins         ▒░░░░░░░░░░░░░░░░░░░░░░░░   00.67 %
 ```
 
 <!--END_SECTION:waka-->
