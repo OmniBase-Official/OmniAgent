@@ -7,6 +7,7 @@ history of the integration line.
 ## [Unreleased]
 
 ### Fixed
+- The `training` extra requires `torch>=2.10.0`: the old floor admitted builds with published code-execution advisories in checkpoint loading.
 - `publish_dataset.py` refuses an unsafe output name before it creates the destination directory.
 - `timeout` and `retry_backoff` no longer accept infinity (an endless wait): the value must be finite.
 - Telemetry now records `duration_ms` and `step_count` for turns, model replies and tool calls; they were emitted under names the closed schema drops.
