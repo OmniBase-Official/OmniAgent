@@ -222,11 +222,13 @@ def publish(  # noqa: PLR0913 - each argument is a separate fact the manifest ha
         raise PublishError(f"not a file: {', '.join(missing)}")
     _refuse_name_collisions([*(source.name for source in sources), SUMS_NAME, MANIFEST_NAME])
 
-    dest_root = _destination_root(dest, create=True)
     output_names = {source.name for source in sources} | {SUMS_NAME, MANIFEST_NAME}
     for name in output_names:
         if not _safe_bundle_name(name):
             raise PublishError(f"not a safe destination filename: {name!r}")
+
+    dest_root = _destination_root(dest, create=True)
+    for name in output_names:
         _check_destination_file(dest_root / name, dest_root)
 
     expected: dict[str, str] = {}

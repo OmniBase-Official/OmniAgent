@@ -7,6 +7,7 @@ history of the integration line.
 ## [Unreleased]
 
 ### Fixed
+- `publish_dataset.py` refuses an unsafe output name before it creates the destination directory.
 - `timeout` and `retry_backoff` no longer accept infinity (an endless wait): the value must be finite.
 - Telemetry now records `duration_ms` and `step_count` for turns, model replies and tool calls; they were emitted under names the closed schema drops.
 - `publish_dataset.py` now refuses output-name collisions (case, Unicode form, trailing spaces or dots, the reserved `SHA256SUMS` and `MANIFEST.json`, the same file twice) before it creates the destination or copies anything, instead of silently dropping a file.

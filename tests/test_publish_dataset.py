@@ -587,3 +587,32 @@ def test_many_colliding_groups_are_summarised_not_listed(dataset: Path, tmp_path
 
     assert message.count(" / ") == publish_dataset.MAX_SHOWN_GROUPS
     assert "and 3 more" in message
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unsafe.txt",
+        pytest.param(
+            "a:b.txt",
+            marks=pytest.mark.skipif(os.name == "nt", reason="a: is a drive on Windows"),
+        ),
+    ],
+)
+def test_a_refused_unsafe_name_leaves_no_destination_directory(
+    dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """``unsafe.txt`` is a file every platform can hold, declared unsafe for this test by
+    patching the rule; ``a:b.txt`` is refused by the real rule and only exists where the file
+    system can make it."""
+    extra = _extra(tmp_path, "a", name)
+    real_rule = publish_dataset._safe_bundle_name
+
+    def rule(value: str) -> bool:
+        return value != "unsafe.txt" and real_rule(value)
+
+    monkeypatch.setattr(publish_dataset, "_safe_bundle_name", rule)
+
+    message = _refused(dataset, tmp_path, extra)
+
+    assert message == f"not a safe destination filename: {name!r}"
