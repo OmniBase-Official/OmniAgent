@@ -485,7 +485,9 @@ class AgentConfig(BaseModel):
     api_key: str = Field(default=DEFAULT_API_KEY, description="Placeholder; Ollama ignores it.")
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_steps: int = Field(default=8, ge=1, le=50, description="Max ReAct iterations per question.")
-    timeout: float = Field(default=180.0, gt=0, description="Per-request timeout in seconds.")
+    timeout: float = Field(
+        default=180.0, gt=0, allow_inf_nan=False, description="Per-request timeout in seconds."
+    )
     task_timeout: float | None = Field(
         default=None,
         gt=0,
@@ -505,6 +507,7 @@ class AgentConfig(BaseModel):
     retry_backoff: float = Field(
         default=1.0,
         ge=0.0,
+        allow_inf_nan=False,
         description="Seconds before the first retry; doubled for each attempt after it.",
     )
     max_repeated_actions: int = Field(
