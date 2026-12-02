@@ -22,6 +22,8 @@ the dataset off the machine.
 | `SHA256SUMS` | the same digests in `sha256sum` format |
 | `README.md` | this file |
 
+File names in a bundle must be unique ignoring case (and Unicode form, trailing spaces and dots), and `SHA256SUMS` and `MANIFEST.json` are reserved: `publish_dataset.py` refuses a publish that breaks this before it writes anything.
+
 ## Why MANIFEST.json exists next to the sidecar
 
 The sidecar answers one question — which system prompt was in force — and

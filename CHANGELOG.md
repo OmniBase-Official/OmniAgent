@@ -6,6 +6,9 @@ history of the integration line.
 
 ## [Unreleased]
 
+### Fixed
+- `publish_dataset.py` now refuses output-name collisions (case, Unicode form, trailing spaces or dots, the reserved `SHA256SUMS` and `MANIFEST.json`, the same file twice) before it creates the destination or copies anything, instead of silently dropping a file.
+
 ### Removed
 - The WakaTime workflow and the README "Coding time" statistics were removed from the public tree.
 

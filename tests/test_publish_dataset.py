@@ -410,3 +410,180 @@ def test_the_command_prints_the_refusal_and_exits_one_for_a_hostile_sidecar(
 
     assert code == 1
     assert f"[!] {refusal}" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Output-name collisions (brief 59): refused before anything is written
+# --------------------------------------------------------------------------- #
+
+NFC_NAME = "caf" + chr(0xE9) + ".txt"
+NFD_NAME = "cafe" + chr(0x301) + ".txt"
+
+
+def _extra(tmp_path: Path, folder: str, name: str, text: str = "x\n") -> Path:
+    """A file called ``name`` in its own folder, or a skip if this file system cannot make it."""
+    path = tmp_path / folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - depends on the platform
+        pytest.skip(f"this file system cannot create {name!r}: {exc.__class__.__name__}")
+    if name not in {entry.name for entry in path.parent.iterdir()}:  # pragma: no cover
+        pytest.skip(f"this file system stores {name!r} under another name")
+    return path
+
+
+def _refused(dataset: Path, tmp_path: Path, *extras: Path) -> str:
+    dest = tmp_path / "drive"
+    with pytest.raises(PublishError) as caught:
+        publish(dataset, dest, teacher="t", extras=extras)
+    assert not dest.exists(), "a refused publish must not create the destination"
+    return str(caught.value)
+
+
+def test_two_extras_with_one_name_from_different_folders_are_refused(
+    dataset: Path, tmp_path: Path
+) -> None:
+    first = _extra(tmp_path, "a", "notes.txt", "FIRST")
+    second = _extra(tmp_path, "b", "notes.txt", "SECOND")
+
+    message = _refused(dataset, tmp_path, first, second)
+
+    assert "collide" in message
+    assert "notes.txt / notes.txt" in message
+
+
+def test_names_that_differ_only_in_case_are_refused_even_with_equal_contents(
+    dataset: Path, tmp_path: Path
+) -> None:
+    """The case the old after-the-copy digest check could not catch."""
+    upper = _extra(tmp_path, "a", "Notes.txt", "SAME")
+    lower = _extra(tmp_path, "b", "notes.txt", "SAME")
+
+    message = _refused(dataset, tmp_path, upper, lower)
+
+    assert "Notes.txt / notes.txt" in message
+
+
+@pytest.mark.parametrize("name", ["SHA256SUMS", "sha256sums", "MANIFEST.json", "Manifest.JSON"])
+def test_an_extra_may_not_take_a_reserved_name(dataset: Path, tmp_path: Path, name: str) -> None:
+    extra = _extra(tmp_path, "a", name)
+
+    message = _refused(dataset, tmp_path, extra)
+
+    assert "collide" in message
+    assert f"{name} /" in message or f"/ {name}" in message
+
+
+@pytest.mark.parametrize("name", ["DATASET.JSONL", "dataset.jsonl.PROVENANCE.json"])
+def test_an_extra_may_not_take_the_name_of_the_dataset_or_its_sidecar(
+    dataset: Path, tmp_path: Path, name: str
+) -> None:
+    extra = _extra(tmp_path, "a", name)
+
+    assert "collide" in _refused(dataset, tmp_path, extra)
+
+
+def test_the_same_file_given_twice_is_refused(dataset: Path, tmp_path: Path) -> None:
+    once = _extra(tmp_path, "a", "notes.txt")
+
+    assert "notes.txt / notes.txt" in _refused(dataset, tmp_path, once, once)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("notes.txt", "notes.txt."),
+        ("notes.txt", "notes.txt "),
+        ("notes.txt", "notes.txt. ."),
+        (NFC_NAME, NFD_NAME),
+        ("Stra" + chr(0xDF) + "e.txt", "STRASSE.txt"),
+        # Case folding can leave a name un-normalised: only a second NFC pass makes these meet.
+        (chr(0x390) + ".txt", chr(0x3AA) + chr(0x301) + ".txt"),
+        # ...and folding first would not see that these are one name: only a first pass does.
+        (chr(0x3B1) + chr(0x345) + chr(0x301), chr(0x3B1) + chr(0x301) + chr(0x345)),
+        ("SHA256SUMS", "sha256sums."),
+        ("MANIFEST.json", "manifest.json "),
+    ],
+)
+def test_the_collision_key_ignores_case_unicode_form_and_trailing_spaces_and_dots(
+    first: str, second: str
+) -> None:
+    """Pure name check: it runs on every platform, whatever the file system can store."""
+    assert publish_dataset._collision_key(first) == publish_dataset._collision_key(second)
+
+
+def test_the_collision_key_keeps_different_names_apart() -> None:
+    names = ["notes.txt", "notes2.txt", "xnotes.txt", "notes.txt.bak", ".notes.txt", "a.txt"]
+
+    assert len({publish_dataset._collision_key(name) for name in names}) == len(names)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("notes.txt", "notes.txt."), ("notes.txt", "notes.txt "), (NFC_NAME, NFD_NAME)],
+)
+def test_variant_names_are_refused_by_publish_where_the_file_system_can_hold_both(
+    dataset: Path, tmp_path: Path, first: str, second: str
+) -> None:
+    one = _extra(tmp_path, "a", first)
+    two = _extra(tmp_path, "b", second)
+
+    assert "collide" in _refused(dataset, tmp_path, one, two)
+
+
+def test_a_long_name_is_cut_and_control_characters_are_shown_as_question_marks() -> None:
+    hostile = "a\nb\x1b[31m\x00" + "x" * 300
+
+    shown = publish_dataset._shown(hostile)
+
+    assert shown.startswith("a?b?[31m?x")
+    assert len(shown) == publish_dataset.MAX_SHOWN_NAME + len("...")
+    assert shown.endswith("...")
+    assert not any(not char.isprintable() for char in shown)
+    assert publish_dataset._shown("short.txt") == "short.txt"
+
+
+def test_the_error_text_for_long_colliding_names_is_bounded(dataset: Path, tmp_path: Path) -> None:
+    stem = "n" * 90
+    upper = _extra(tmp_path, "a", stem.upper() + ".txt")
+    lower = _extra(tmp_path, "b", stem + ".txt")
+
+    message = _refused(dataset, tmp_path, upper, lower)
+
+    assert "N" * 81 not in message
+    assert "n" * 81 not in message
+    assert ("N" * 80 + "...") in message
+    assert len(message) < 400
+
+
+def test_a_bundle_with_unique_names_still_publishes_and_verifies(
+    dataset: Path, tmp_path: Path
+) -> None:
+    extras = (_extra(tmp_path, "a", "notes.txt"), _extra(tmp_path, "b", "notes2.txt"))
+    dest = tmp_path / "drive"
+
+    manifest = publish(dataset, dest, teacher="t", extras=extras)
+
+    files = manifest["files"]
+    assert isinstance(files, dict)
+    assert sorted(files) == [
+        "dataset.jsonl",
+        "dataset.jsonl.provenance.json",
+        "notes.txt",
+        "notes2.txt",
+    ]
+    assert verify(dest) == []
+
+
+def test_many_colliding_groups_are_summarised_not_listed(dataset: Path, tmp_path: Path) -> None:
+    extras = [
+        _extra(tmp_path, f"{folder}{index}", f"n{index}.txt")
+        for index in range(6)
+        for folder in "ab"
+    ]
+
+    message = _refused(dataset, tmp_path, *extras)
+
+    assert message.count(" / ") == publish_dataset.MAX_SHOWN_GROUPS
+    assert "and 3 more" in message

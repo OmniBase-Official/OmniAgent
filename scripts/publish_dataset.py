@@ -33,6 +33,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -55,6 +56,10 @@ _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 MAX_SUMS_BYTES = 16 * 1024 * 1024
 MAX_SUMS_LINE_BYTES = 4 * 1024
 MAX_SUMS_ENTRIES = 100_000
+
+#: What an output-name collision message may echo: names are cut, groups are summarised.
+MAX_SHOWN_NAME = 80
+MAX_SHOWN_GROUPS = 3
 
 
 class PublishError(RuntimeError):
@@ -109,6 +114,39 @@ def _check_destination_file(path: Path, dest_root: Path) -> None:
         raise PublishError(f"destination entry is not a regular file: {path.name}")
     if metadata.st_nlink != 1:
         raise PublishError(f"destination entry is hard-linked outside its own name: {path.name}")
+
+
+def _collision_key(name: str) -> str:
+    """The name as a case-insensitive, normalising file system would see it.
+
+    NFC, case-folded, and without the trailing spaces and dots Windows drops, so two
+    names with one key land on one file somewhere this bundle may be copied to.
+    """
+    folded = unicodedata.normalize("NFC", name).casefold()
+    return unicodedata.normalize("NFC", folded).rstrip(" .")
+
+
+def _shown(name: str) -> str:
+    """A name safe to echo: control characters as ``?``, cut at MAX_SHOWN_NAME."""
+    text = "".join(char if char.isprintable() else "?" for char in name)
+    return text if len(text) <= MAX_SHOWN_NAME else text[:MAX_SHOWN_NAME] + "..."
+
+
+def _refuse_name_collisions(names: Iterable[str]) -> None:
+    """Raise :class:`PublishError` if two output names would end up as one file."""
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        groups.setdefault(_collision_key(name), []).append(name)
+    clashes = [group for group in groups.values() if len(group) > 1]
+    if not clashes:
+        return
+    shown = "; ".join(" / ".join(map(_shown, group)) for group in clashes[:MAX_SHOWN_GROUPS])
+    more = len(clashes) - MAX_SHOWN_GROUPS
+    raise PublishError(
+        f"output file names collide ({SUMS_NAME} and {MANIFEST_NAME} are reserved; case, "
+        f"Unicode form and trailing spaces or dots do not count): {shown}"
+        + (f"; and {more} more" if more > 0 else "")
+    )
 
 
 def _safe_bundle_name(name: str) -> bool:
@@ -182,6 +220,7 @@ def publish(  # noqa: PLR0913 - each argument is a separate fact the manifest ha
     missing = [str(path) for path in sources if not path.is_file()]
     if missing:
         raise PublishError(f"not a file: {', '.join(missing)}")
+    _refuse_name_collisions([*(source.name for source in sources), SUMS_NAME, MANIFEST_NAME])
 
     dest_root = _destination_root(dest, create=True)
     output_names = {source.name for source in sources} | {SUMS_NAME, MANIFEST_NAME}
