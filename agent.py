@@ -1109,7 +1109,7 @@ class ReActAgent:
             )
         else:
             observation = "Error: tool is not allowed for this task."
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
 
         step.observation = observation
         failed = observation.startswith("Error:")
@@ -1120,7 +1120,8 @@ class ReActAgent:
             tool=tool_name,
             ok=not failed,
             observation=observation,
-            elapsed_ms=elapsed_ms,
+            duration_ms=duration_ms,
+            step_count=len(self.last_trace),
         )
         if trace_observation:
             self._trace_observation(observation)
@@ -1131,8 +1132,8 @@ class ReActAgent:
             "agent.turn.end",
             logger=_log,
             answer=answer,
-            steps_used=steps,
-            elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+            step_count=steps,
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
         return self._remember(question, answer)
 
@@ -1233,14 +1234,16 @@ class ReActAgent:
 
         started = time.perf_counter()
         response = self._create_with_retries(messages, stop=stop)
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
         content = (response.choices[0].message.content or "").strip()
         usage = response.usage
         obs.event(
             "agent.llm.response",
             logger=_log,
             model=self.config.model,
-            elapsed_ms=elapsed_ms,
+            duration_ms=duration_ms,
+            # The reply being read is not in the trace yet.
+            step_count=len(self.last_trace) + 1,
             reply_chars=len(content),
             finish_reason=response.choices[0].finish_reason,
             prompt_tokens=usage.prompt_tokens if usage else None,
