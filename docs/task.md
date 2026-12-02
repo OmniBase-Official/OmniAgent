@@ -733,3 +733,98 @@ The owner is tired of relaying "this role is done". **Rule:** when a chair finis
 # C-SAE-10b (brief 60, B4 on origin and the one prune) done, PM verification, 2026-12-02 (PM 03)
 **Owner ruling 70 (2026-12-02): "Yes, B4 origin"** (PM chat), then typed in the SAE 01 chat (REPORTED by SAE 01). **PM re-ran (MEASURED):** `origin` heads **60** (88 before), tags 2; `organization` heads 78 unchanged; none of the 28 names is left on `origin`; for all 28 the rollback record holds a full SHA that is an ancestor of the integration tip `492f9da`; `integration/canonical-20261122` `492f9da`, `main` `5e7941b`, `pm/verify-brief16` `3168cbe` intact; open pull requests on `origin` still 3; registered worktrees **46**, local branches 75; `git worktree prune --dry-run -v` prints nothing (the one dead entry was pruned). **Note (SAE, REPORTED):** 9 deleted branches are still checked out in local trees, clean and equal to the deleted tip; a chair that pushes one again would recreate it on `origin`. **Not verified:** CI (no commit), repository rules or webhooks, pull requests from forks.
 **Open:** B4 on `organization` (25 branches, same checks first); B3 doc edits; B1b, B1c, B1d only after an ignored-file check; E, F; brief B (run guard and deadline) parked by the owner; Codex Step 1 table not received.
+
+# C-SAE-10c (brief 60, B4 on organization) done, PM verification, 2026-12-02 (PM 03)
+**Owner ruling 71 (2026-12-02): "Yes, B4 organization"** (PM chat), then typed in the SAE 01 chat (REPORTED by SAE 01). **PM re-ran (MEASURED):** `organization` heads **53** (78 before), tags 1; `origin` 60 heads, 2 tags unchanged; none of the 25 names left on `organization`; `integration` `492f9da`, `main` origin `5e7941b` and organization `602e523`, `pm/verify-brief16` `d65d7a6` intact; open pull requests `origin` 3, `organization` 7. **Brief 60 totals:** registered worktrees 65 to 46, local branches 110 to 75, `origin` heads 88 to 60, `organization` heads 78 to 53, one dead worktree entry pruned, no tracked file changed. **Not verified:** repository rules, webhooks, forks. SAE 01 context 63% (hand off at 70%).
+
+**Durable rollback record (the full file lives only in two git-ignored SAE trees; these rows are copied here so it survives their removal).** Remote branch: `git push <remote> <sha>:refs/heads/<name>`. Local pointer: `git branch <name> <sha>`.
+```text
+  origin claude/se-brief21-defaults-and-url 6831ba766c9b669d68fe3206bfd662def8c40d8f
+  origin claude/se-brief22-endpoint-corpus 3ac11d717efc899744ab2b09c8b13c79dbd2dca6
+  origin claude/se-gate2-guard-tests-09c889 01a0938e1f2c442dabf7e76b2b266820e73e12c0
+  origin pm/contract-seventh-tool-20261126 3bc08bb886cdf1b925807a3cc253fd450cc028be
+  origin pm/docs-cleanup-20261125 146e2e7587b506a2b80cf2bdc90f67792ef2f20b
+  origin pm/merge-b33-20261125 3b4bcd6cf122194b242f4f7b5b5c9e1e310904a6
+  origin pm/merge-b55-20261127 0e6c83bbc3c02584527ed0d853d339744d9190d9
+  origin pm/track-agents-claude-md-20261126 d2f75b1370282995df826d80910f46df965aef83
+  origin sae/community-files-20261127 01e01e3ccf2b50514567196024db804c1f457af1
+  origin se/brief-28a-preflight-status-only a6e7c38b65fcb718b0462b1ab95b30fca2e2e38e
+  origin se/brief-28b-bounded-provenance a10a41be3e24f6cc5a36fb7e8a59cecbc37d94ad
+  origin se/brief-28c-export-read-limits ccefadc2f2688218a9bf7fc6d7c5f12cddfaee09
+  origin se/brief-33-config-error-bound bbcbe211474d6f9b6982aea2c23103143c783e08
+  origin se/brief-34-line-count-routing 45cbd0efbd69dc287ce210a1f360192d95a27084
+  origin se/brief-37-no-next-chat b860eadfe2fad401d53b5ced80c4e0e82f61005c
+  origin se/brief-39-stray-args-hint 1125e9c6c06bfa0aa6af2845550f823d7e930ccf
+  origin se/brief-43-recursion-guard a2307ffaf83c72760427d3bd89fadadd3a87dec2
+  origin se/brief-44-private-rules-guard 7acc15fc3d9ce7be2f44c78bc96fb0de7b768c04
+  origin se/brief-45-model-cli-recursion 867fb6d05c8e4daec1b95b1941b85092446e4544
+  origin se/brief-46-parser-sites de0f5c3d46131f44430286b08e7922f5a12d9ae0
+  origin se/brief-48-dataset-readers 97fcae2f1e4e42d9a103134596c6fd7fafe95c39
+  origin se/brief-49-ff-guard d9ec7feab46e4ef43a1daa2a59b05a7be020f57e
+  origin se/brief-51-public-tree e163309f34760079fe541965116ff5bb951c327f
+  origin se/brief-53-ci-integration 8fcf1330084a2ce2867530fb9f0e08120f8be1f5
+  origin se/brief-54-linux-ci 4d51b7eb23cf81c09daed746cdeb4098d6024f72
+  origin se/brief-56-guard-tests 297667a32454127b718047485632256488088f50
+  origin se/brief-57-remove-waka 2b3b0cae4f1cdbc81d6757bf7f733f8c99248ba4
+  origin se/brief-59-publisher-collisions 492f9da952870f52e35d932950d775070d87324c
+  organization pm/contract-seventh-tool-20261126 3bc08bb886cdf1b925807a3cc253fd450cc028be
+  organization pm/docs-cleanup-20261125 146e2e7587b506a2b80cf2bdc90f67792ef2f20b
+  organization pm/merge-b33-20261125 3b4bcd6cf122194b242f4f7b5b5c9e1e310904a6
+  organization pm/merge-b55-20261127 0e6c83bbc3c02584527ed0d853d339744d9190d9
+  organization pm/track-agents-claude-md-20261126 d2f75b1370282995df826d80910f46df965aef83
+  organization sae/community-files-20261127 01e01e3ccf2b50514567196024db804c1f457af1
+  organization se/brief-28a-preflight-status-only a6e7c38b65fcb718b0462b1ab95b30fca2e2e38e
+  organization se/brief-28b-bounded-provenance a10a41be3e24f6cc5a36fb7e8a59cecbc37d94ad
+  organization se/brief-28c-export-read-limits ccefadc2f2688218a9bf7fc6d7c5f12cddfaee09
+  organization se/brief-33-config-error-bound bbcbe211474d6f9b6982aea2c23103143c783e08
+  organization se/brief-34-line-count-routing 45cbd0efbd69dc287ce210a1f360192d95a27084
+  organization se/brief-37-no-next-chat b860eadfe2fad401d53b5ced80c4e0e82f61005c
+  organization se/brief-39-stray-args-hint 1125e9c6c06bfa0aa6af2845550f823d7e930ccf
+  organization se/brief-43-recursion-guard a2307ffaf83c72760427d3bd89fadadd3a87dec2
+  organization se/brief-44-private-rules-guard 7acc15fc3d9ce7be2f44c78bc96fb0de7b768c04
+  organization se/brief-45-model-cli-recursion 867fb6d05c8e4daec1b95b1941b85092446e4544
+  organization se/brief-46-parser-sites de0f5c3d46131f44430286b08e7922f5a12d9ae0
+  organization se/brief-48-dataset-readers 97fcae2f1e4e42d9a103134596c6fd7fafe95c39
+  organization se/brief-49-ff-guard d9ec7feab46e4ef43a1daa2a59b05a7be020f57e
+  organization se/brief-51-public-tree e163309f34760079fe541965116ff5bb951c327f
+  organization se/brief-53-ci-integration 8fcf1330084a2ce2867530fb9f0e08120f8be1f5
+  organization se/brief-54-linux-ci 4d51b7eb23cf81c09daed746cdeb4098d6024f72
+  organization se/brief-56-guard-tests 297667a32454127b718047485632256488088f50
+  organization se/brief-57-remove-waka 2b3b0cae4f1cdbc81d6757bf7f733f8c99248ba4
+  organization se/brief-59-publisher-collisions 492f9da952870f52e35d932950d775070d87324c
+  local claude/se-gate2-guard-tests-09c889 01a0938e1f2c442dabf7e76b2b266820e73e12c0
+  local codex/privacy-publish-gate-20261112 5005039144d18da45b646347b62d9753baae94f7
+  local codex/wakatime-pr-20261201 3b4bcd6cf122194b242f4f7b5b5c9e1e310904a6
+  local codex/weekly-usage-budget-20261118 d930ee4a0d0e763369791cb987936df4828e7861
+  local pm/contract-seventh-tool-20261126 3bc08bb886cdf1b925807a3cc253fd450cc028be
+  local pm/docs-cleanup-20261125 146e2e7587b506a2b80cf2bdc90f67792ef2f20b
+  local pm/merge-b33-20261125 3b4bcd6cf122194b242f4f7b5b5c9e1e310904a6
+  local pm/merge-b55-20261127 0e6c83bbc3c02584527ed0d853d339744d9190d9
+  local pm/track-agents-claude-md-20261126 d2f75b1370282995df826d80910f46df965aef83
+  local se/brief-28-merge-tmp b164aaa06c83584634fb45d1bb5f191133056e92
+  local se/brief-28a-preflight-status-only a6e7c38b65fcb718b0462b1ab95b30fca2e2e38e
+  local se/brief-28b-bounded-provenance a10a41be3e24f6cc5a36fb7e8a59cecbc37d94ad
+  local se/brief-28c-export-read-limits ccefadc2f2688218a9bf7fc6d7c5f12cddfaee09
+  local se/brief-43-recursion-guard a2307ffaf83c72760427d3bd89fadadd3a87dec2
+  local se/brief-44-private-rules-guard 7acc15fc3d9ce7be2f44c78bc96fb0de7b768c04
+  local se/brief-45-model-cli-recursion 867fb6d05c8e4daec1b95b1941b85092446e4544
+  local se/brief-46-parser-sites de0f5c3d46131f44430286b08e7922f5a12d9ae0
+  local se/brief-48-dataset-readers 97fcae2f1e4e42d9a103134596c6fd7fafe95c39
+  local se/gate2-base 5005039144d18da45b646347b62d9753baae94f7
+  local se/merge2-20261123 1384d63f5988d1f7d717ae84300b7c6bbe375123
+  local claude/serene-maxwell-48ac41 3c76fd22b0ddf465e141592ce4661f270e5cdc13
+  local codex/brief16-defaults-20261107 af99092c57c543f1fa9bbef11ea056deb1bef575
+  local codex/brief16-operational-telemetry-20261107 af99092c57c543f1fa9bbef11ea056deb1bef575
+  local codex/brief16-privacy-fix-20261107 af99092c57c543f1fa9bbef11ea056deb1bef575
+  local codex/compare-file-line-counts 23905680e9d9391d83c6b2a56738b458586e7ee3
+  local codex/compare-file-lines-secure-20261102 f37044dafa8de7d840b97da00fa8a055010b1be3
+  local codex/dataset-input-bounds-20261116 3c76fd22b0ddf465e141592ce4661f270e5cdc13
+  local codex/pre-user-dataset-bounds-20261119 3c76fd22b0ddf465e141592ce4661f270e5cdc13
+  local codex/pre-user-security-logging-20261119 3c76fd22b0ddf465e141592ce4661f270e5cdc13
+  local codex/promotion-readme-fix-20261112 92c65087054fcd00e8fdacd2e715314daa465dd7
+  local codex/promotion-report-safety-20261112 1ec928397884bb4d13309f92c2ce2c88906b4245
+  local codex/search-text-race-safety-20261101 23905680e9d9391d83c6b2a56738b458586e7ee3
+  local codex/sec-search-001-20261112 b0b34673f90ee906c23d59de8fb0f4119398778c
+  local codex/sec-search-001-remediation-20261112 b0b34673f90ee906c23d59de8fb0f4119398778c
+  local codex/security-bootstrap-20261119 3c76fd22b0ddf465e141592ce4661f270e5cdc13
+```
