@@ -129,6 +129,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--timeout", type=float, help="Per-request timeout in seconds (default: 180)."
     )
     settings.add_argument(
+        "--task-timeout", type=float, help="Seconds for one whole question (default: no limit)."
+    )
+    settings.add_argument(
         "--workspace", type=Path, help="Directory the file tools may read inside."
     )
     settings.add_argument(
@@ -175,6 +178,7 @@ def cli_settings(args: argparse.Namespace) -> dict[str, object]:
             "temperature",
             "max_retries",
             "timeout",
+            "task_timeout",
             "workspace",
             "log_file",
             "log_level",

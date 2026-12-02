@@ -47,6 +47,7 @@ _EVENT_FIELDS: Final[dict[str, frozenset[str]]] = {
     "agent.step.final_answer": frozenset({"status", "step_count"}),
     "agent.format.violation": frozenset({"status", "step_count"}),
     "agent.budget.exhausted": frozenset({"status", "step_count"}),
+    "agent.task.deadline": frozenset({"status", "duration_ms", "step_count"}),
     "agent.loop.repeated_action": frozenset({"status", "step_count", "tool_name"}),
     "agent.tool.call": frozenset({"status", "step_count", "tool_name"}),
     "agent.tool.result": frozenset({"status", "duration_ms", "step_count", "tool_name"}),

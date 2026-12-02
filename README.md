@@ -327,6 +327,7 @@ python main.py --model qwen2.5-coder:7b --quiet
 | `--workspace` | cwd | Directory the file tools may read inside. |
 | `--max-retries` | `2` | Retries after a transient model-server failure. |
 | `--timeout` | `180` | Per-request timeout in seconds. |
+| `--task-timeout` | none | Seconds for one whole question; see `task_timeout` below. |
 | `--config` | `./omniagent.toml` | Config file to read. |
 | `--profile` | — | Named `[profile.NAME]` section to apply. |
 | `--print-config` | — | Show every resolved setting and its source, then exit. |
@@ -458,6 +459,7 @@ tool, or answer -- instead of handing back the same Observation again.
 | `retry_backoff` | `1.0` | Seconds before the first retry, doubled thereafter. |
 | `max_repeated_actions` | `2` | Identical failing Actions tolerated before intervening. |
 | `timeout` | `180.0` | Per-request timeout in seconds. |
+| `task_timeout` | none | Seconds for one whole question. No model request starts after it, a retry backoff that would end after it is skipped, and the answer says the limit was reached. A tool call already running is not interrupted. |
 
 ---
 

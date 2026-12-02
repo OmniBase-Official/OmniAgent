@@ -65,6 +65,7 @@ class Settings(BaseModel):
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_steps: int = Field(default=8, ge=1, le=50)
     timeout: float = Field(default=180.0, gt=0)
+    task_timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     client_max_retries: Literal[0] = Field(
         default=0, description="OpenAI SDK HTTP retries; fixed at zero."
     )
@@ -101,6 +102,7 @@ class Settings(BaseModel):
             temperature=self.temperature,
             max_steps=self.max_steps,
             timeout=self.timeout,
+            task_timeout=self.task_timeout,
             client_max_retries=self.client_max_retries,
             max_retries=self.max_retries,
             retry_backoff=self.retry_backoff,

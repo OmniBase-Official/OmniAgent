@@ -486,6 +486,12 @@ class AgentConfig(BaseModel):
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     max_steps: int = Field(default=8, ge=1, le=50, description="Max ReAct iterations per question.")
     timeout: float = Field(default=180.0, gt=0, description="Per-request timeout in seconds.")
+    task_timeout: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds for one whole run(); None means no limit.",
+    )
     verbose: bool = Field(default=False, description="Stream the reasoning trace to the console.")
     client_max_retries: Literal[0] = Field(
         default=0, description="OpenAI SDK HTTP retries; fixed at zero."
@@ -554,6 +560,10 @@ class AgentBusyError(RuntimeError):
 
 
 _AGENT_BUSY = "This agent is already running a question; use one agent per concurrent caller."
+
+
+class _DeadlineError(Exception):
+    """Internal: the run's deadline passed; ``run`` turns it into an answer."""
 
 
 class AgentError(RuntimeError):
@@ -738,6 +748,7 @@ class ReActAgent:
         self._turn = 0
         # Not reentrant on purpose: a nested run would rewrite the outer run's trace.
         self._run_lock = threading.Lock()
+        self._deadline: float | None = None
 
         obs.event(
             "agent.created",
@@ -831,14 +842,67 @@ class ReActAgent:
 
         One run at a time per agent: while a run is in progress, from another thread or
         from inside this one, ``run`` and ``reset`` raise :class:`AgentBusyError`.
+
+        With ``config.task_timeout`` set, no model request starts after the deadline, a
+        retry backoff that would end at or after it is not slept, and the answer is a fixed
+        sentence saying the limit was reached. A tool call already running is not
+        interrupted. A request in flight is bounded by its own timeout, which the HTTP
+        client applies to each network wait rather than to the request as a whole, and a
+        final answer that arrives late is still returned.
         """
         with self._exclusive():
             self._turn += 1
             if self.workspace is not None:
                 with workspace_scope(self.workspace), obs.bind(turn=self._turn):
-                    return self._run_turn(question)
+                    return self._run_within_deadline(question)
             with obs.bind(turn=self._turn):
-                return self._run_turn(question)
+                return self._run_within_deadline(question)
+
+    # -- the whole-run deadline -------------------------------------------- #
+
+    def _run_within_deadline(self, question: str) -> str:
+        if self.config.task_timeout is None:
+            return self._run_turn(question)
+        started = time.perf_counter()
+        self._deadline = self._monotonic() + self.config.task_timeout
+        try:
+            return self._run_turn(question)
+        except _DeadlineError:
+            return self._finish_at_deadline(question, started)
+        finally:
+            self._deadline = None
+
+    def _monotonic(self) -> float:
+        """The clock the run deadline is read from; tests replace it."""
+        return time.monotonic()
+
+    def _past_deadline(self, ahead: float = 0.0) -> bool:
+        """Whether the deadline has passed, or will have ``ahead`` seconds from now."""
+        return self._deadline is not None and self._monotonic() + ahead >= self._deadline
+
+    def _request_limits(self) -> dict[str, float]:
+        """Nothing extra without a deadline; with one, a timeout no longer than what is left."""
+        if self._deadline is None:
+            return {}
+        remaining = self._deadline - self._monotonic()
+        if remaining <= 0:
+            raise _DeadlineError
+        return {"timeout": min(self.config.timeout, remaining)}
+
+    def _finish_at_deadline(self, question: str, started: float) -> str:
+        steps = len(self.last_trace)
+        obs.event(
+            "agent.task.deadline",
+            logger=_log,
+            level=logging.WARNING,
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            step_count=steps,
+        )
+        answer = (
+            f"I reached the task time limit of {self.config.task_timeout:g} seconds "
+            "before reaching an answer."
+        )
+        return self._finish(question, answer, started, steps)
 
     def _run_turn(self, question: str) -> str:
         self.last_trace = []
@@ -1199,6 +1263,7 @@ class ReActAgent:
         for attempt in range(1, attempts + 1):
             if self._before_model_request is not None:
                 self._before_model_request()
+            limits = self._request_limits()
             try:
                 return cast(
                     ChatCompletion,
@@ -1207,6 +1272,7 @@ class ReActAgent:
                         messages=messages,
                         temperature=self.config.temperature,
                         stop=["\nObservation:", "Observation:"] if stop else None,
+                        **limits,
                     ),
                 )
             except APIConnectionError as exc:
@@ -1227,10 +1293,14 @@ class ReActAgent:
         retryable: bool,
     ) -> None:
         """Log an attempt, then either sleep for the next one or give up."""
+        if self._past_deadline():
+            raise _DeadlineError from exc
         status_code = exc.status_code if isinstance(exc, APIStatusError) else None
 
         if retryable and attempt < attempts:
             delay = self.config.retry_backoff * (2 ** (attempt - 1))
+            if self._past_deadline(delay):
+                raise _DeadlineError from exc
             obs.event(
                 "agent.llm.retry",
                 logger=_log,
