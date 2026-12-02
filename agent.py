@@ -18,9 +18,11 @@ import hashlib
 import ipaddress
 import logging
 import re
+import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from importlib import import_module
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -547,6 +549,13 @@ class Step(BaseModel):
     raw: str = ""
 
 
+class AgentBusyError(RuntimeError):
+    """``run`` or ``reset`` on an agent whose run is still in progress."""
+
+
+_AGENT_BUSY = "This agent is already running a question; use one agent per concurrent caller."
+
+
 class AgentError(RuntimeError):
     """Raised when the loop cannot continue (e.g. the model is unreachable)."""
 
@@ -727,6 +736,8 @@ class ReActAgent:
         self.history: list[ChatCompletionMessageParam] = []
         self.last_trace: list[Step] = []
         self._turn = 0
+        # Not reentrant on purpose: a nested run would rewrite the outer run's trace.
+        self._run_lock = threading.Lock()
 
         obs.event(
             "agent.created",
@@ -749,10 +760,21 @@ class ReActAgent:
     # -- public API -------------------------------------------------------- #
 
     def reset(self) -> None:
-        """Forget the conversation history."""
-        obs.event("agent.reset", logger=_log, level=logging.DEBUG, turns=self._turn)
-        self.history.clear()
-        self.last_trace.clear()
+        """Forget the conversation history. Refused while a run is in progress."""
+        with self._exclusive():
+            obs.event("agent.reset", logger=_log, level=logging.DEBUG, turns=self._turn)
+            self.history.clear()
+            self.last_trace.clear()
+
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """Hold this agent for one caller, or raise :class:`AgentBusyError` at once."""
+        if not self._run_lock.acquire(blocking=False):
+            raise AgentBusyError(_AGENT_BUSY)
+        try:
+            yield
+        finally:
+            self._run_lock.release()
 
     def _create_completion(self, **kwargs: Any) -> Any:
         """Revalidate the client path before dispatching the pinned method."""
@@ -805,13 +827,18 @@ class ReActAgent:
         return available
 
     def run(self, question: str) -> str:
-        """Answer one question, running the ReAct loop until it settles."""
-        self._turn += 1
-        if self.workspace is not None:
-            with workspace_scope(self.workspace), obs.bind(turn=self._turn):
+        """Answer one question, running the ReAct loop until it settles.
+
+        One run at a time per agent: while a run is in progress, from another thread or
+        from inside this one, ``run`` and ``reset`` raise :class:`AgentBusyError`.
+        """
+        with self._exclusive():
+            self._turn += 1
+            if self.workspace is not None:
+                with workspace_scope(self.workspace), obs.bind(turn=self._turn):
+                    return self._run_turn(question)
+            with obs.bind(turn=self._turn):
                 return self._run_turn(question)
-        with obs.bind(turn=self._turn):
-            return self._run_turn(question)
 
     def _run_turn(self, question: str) -> str:
         self.last_trace = []

@@ -13,6 +13,7 @@ history of the integration line.
 - The WakaTime workflow and the README "Coding time" statistics were removed from the public tree.
 
 ### Changed
+- A `ReActAgent` runs one question at a time: a second `run()`, or `reset()` while a run is in progress, now raises `AgentBusyError`. Use one agent per concurrent caller.
 - The CI workflow now also runs for pushes and pull requests to the integration branch, `integration/canonical-20261122`.
 
 ## [0.1.0]

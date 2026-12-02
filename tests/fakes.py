@@ -60,9 +60,13 @@ class FakeCompletions:
         self._error = error
         self.calls: list[dict[str, Any]] = []
         self.after_create: Callable[[], None] | None = None
+        #: Called as a request starts, before it succeeds or raises.
+        self.on_create: Callable[[], None] | None = None
 
     def create(self, **kwargs: Any) -> FakeCompletion:
         self.calls.append(kwargs)
+        if self.on_create is not None:
+            self.on_create()
         if self._error is not None:
             raise self._error
         if not self._script:
