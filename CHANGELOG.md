@@ -19,6 +19,7 @@ history of the integration line.
 - An optional whole-run deadline, `task_timeout` (`--task-timeout`, `OMNIAGENT_TASK_TIMEOUT`), off by default: no model request starts after it and the answer says the limit was reached. A running tool call is not interrupted.
 
 ### Changed
+- CI actions are pinned to full commit SHAs (checkout v7.0.1, setup-python v7.1.0) and the checkout no longer leaves its token in the work tree.
 - A `ReActAgent` runs one question at a time: a second `run()`, or `reset()` while a run is in progress, now raises `AgentBusyError`. Use one agent per concurrent caller.
 - The CI workflow now also runs for pushes and pull requests to the integration branch, `integration/canonical-20261122`.
 

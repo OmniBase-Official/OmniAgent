@@ -131,3 +131,63 @@ def test_a_reshaped_file_fails_loudly_instead_of_passing() -> None:
 
     with pytest.raises(AssertionError, match=r"shape-bound|inline"):
         read_workflow(reshaped)
+
+
+# --------------------------------------------------------------------------- #
+# Actions are pinned (brief 62)
+# --------------------------------------------------------------------------- #
+
+WORKFLOWS = WORKFLOW.parent
+#: ``uses: owner/repo[/path]@<40 hex> # vN[.N.N]``: a commit cannot be moved the way a tag can.
+PINNED = re.compile(r"\s*(?:- )?uses: [\w.-]+(?:/[\w.-]+)+@[0-9a-f]{40} # v\d+(?:\.\d+)*")
+
+
+def uses_lines(text: str) -> list[str]:
+    """Every line that mentions ``uses:`` outside a comment, in any YAML style."""
+    return [
+        line.rstrip()
+        for line in text.replace("\r\n", "\n").split("\n")
+        if not line.lstrip().startswith("#") and re.search(r"\buses['\"]?\s*:", line)
+    ]
+
+
+def unpinned(text: str) -> list[str]:
+    return [line.strip() for line in uses_lines(text) if not PINNED.fullmatch(line)]
+
+
+def checkouts_that_keep_credentials(text: str) -> int:
+    steps = re.split(r"(?m)^ {6}- ", text.replace("\r\n", "\n"))
+    return sum(
+        "actions/checkout@" in step and "persist-credentials: false" not in step for step in steps
+    )
+
+
+def test_every_action_in_every_workflow_is_pinned_to_a_commit() -> None:
+    files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    texts = {path.name: path.read_text(encoding="utf-8") for path in files}
+
+    assert sum(len(uses_lines(text)) for text in texts.values()) >= 4, "nothing was checked"
+    assert {name: found for name, text in texts.items() if (found := unpinned(text))} == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "      - uses: actions/checkout@v4",
+        "      - uses: actions/checkout@main # v4",
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "      - uses: actions/checkout@3d3c42e # v7.0.1",
+        "        uses: actions/checkout@v7.0.1 # 3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "      - {uses: actions/checkout@v4}",
+        '      - "uses": actions/checkout@v4',
+    ],
+)
+def test_an_action_that_is_not_pinned_with_its_version_is_found(line: str) -> None:
+    assert unpinned(f"steps:\n{line}\n") == [line.strip()]
+
+
+def test_the_checkout_token_is_not_left_in_the_work_tree() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert checkouts_that_keep_credentials(text) == 0
+    assert checkouts_that_keep_credentials(mutated("persist-credentials: false", "x: y")) == 1
