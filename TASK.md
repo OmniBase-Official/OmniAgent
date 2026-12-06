@@ -33,3 +33,25 @@ the exact head SHA before marking this task done.
 
 - `git diff --check`
 - GitHub Actions run on the exact proposed branch SHA (pending)
+
+## Completed chat-authorized task: validate_dataset.validate_file
+
+### Goal
+Refactor `validate_dataset.validate_file` into focused private helpers without changing its public signature or validation behavior.
+
+### Done
+- Separated dataset preflight, record validation, streaming scan, and quality-warning assembly.
+- Added a mixed-input characterization test for report counts and error/warning order.
+- No commit, push, or merge was performed.
+
+### Next
+- Await owner/SE review before any publication decision.
+
+### Open edge cases
+- Preserve the existing file metadata/read race behavior and all configured byte, line, and record limits.
+
+### Verify commands
+- `.venv\Scripts\python.exe -m ruff check .`
+- `.venv\Scripts\python.exe -m mypy`
+- `.venv\Scripts\python.exe -m pytest`
+- `git diff --check`
