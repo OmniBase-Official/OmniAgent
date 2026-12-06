@@ -750,9 +750,9 @@ JSON              2 hrs 28 mins         ▒░░░░░░░░░░░░�
 <!--END_SECTION:waka-->
 
 The [WakaTime workflow](.github/workflows/waka-readme.yml) updates this section
-daily at 00:00 UTC (07:00 in Thailand), or when triggered manually from GitHub
-Actions. Add your WakaTime API key as the repository Actions secret
-`WAKATIME_API_KEY` before running it. It displays account-wide, all-time coding
+daily at 00:00 UTC (07:00 in Thailand), or when triggered manually from the
+`main` branch in GitHub Actions. Add your WakaTime API key as the repository
+Actions secret `WAKATIME_API_KEY` before running it. It displays account-wide, all-time coding
 statistics for up to ten languages. Updates are proposed through a draft pull
 request, and CI is dispatched for its branch; review the README diff and checks
 before merging.

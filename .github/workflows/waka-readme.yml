@@ -11,16 +11,19 @@ concurrency:
 
 jobs:
   update-readme:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Prepare WakaTime branch
         env:
@@ -56,18 +59,21 @@ jobs:
 
   propose-readme:
     needs: update-readme
+    if: github.ref == 'refs/heads/main'
     permissions:
       actions: write
       contents: read
       pull-requests: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Create README pull request
         env:
@@ -76,6 +82,10 @@ jobs:
           git fetch --no-tags origin \
             refs/heads/main:refs/remotes/origin/main \
             refs/heads/wakatime-stats:refs/remotes/origin/wakatime-stats
+          if ! git diff --quiet origin/main...origin/wakatime-stats -- . ':(exclude)README.md'; then
+            echo "WakaTime branch contains changes outside README.md; refusing to open a PR."
+            exit 1
+          fi
           if git diff --quiet origin/main...origin/wakatime-stats -- README.md; then
             echo "No WakaTime README changes to propose."
             exit 0
