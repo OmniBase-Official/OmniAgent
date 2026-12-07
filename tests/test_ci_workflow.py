@@ -76,6 +76,26 @@ def mutated(old: str, new: str) -> str:
     return text.replace(old, new, 1)
 
 
+def _workflow_events(text: str) -> set[str]:
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    triggers = _block(lines, "on", 0)
+    events = {
+        match.group(1)
+        for line in triggers
+        if (match := re.fullmatch(r"  ([A-Za-z_][\w-]*):(?:[ \t]+#.*)?", line)) is not None
+    }
+    if not events:
+        raise AssertionError("ci.yml has no workflow event keys; shape-bound reader")
+    return events
+
+
+_SECRET_CONTEXT = re.compile(r"\$\{\{\s*secrets(?:\s*\.|\s*\[)", re.IGNORECASE)
+
+
+def _uses_secret_context(text: str) -> bool:
+    return _SECRET_CONTEXT.search(text) is not None
+
+
 def lists(workflow: dict[str, object]) -> dict[str, list[str]]:
     return workflow["branches"]  # type: ignore[return-value]
 
@@ -191,3 +211,29 @@ def test_the_checkout_token_is_not_left_in_the_work_tree() -> None:
 
     assert checkouts_that_keep_credentials(text) == 0
     assert checkouts_that_keep_credentials(mutated("persist-credentials: false", "x: y")) == 1
+
+
+def test_workflow_event_reader_finds_pull_request_target_with_crlf() -> None:
+    text = "on:\r\n  pull_request_target: # untrusted event\r\n    types: [opened]\r\n"
+
+    assert _workflow_events(text) == {"pull_request_target"}
+
+
+def test_workflow_event_reader_fails_closed_on_unsupported_shape() -> None:
+    with pytest.raises(AssertionError, match="shape-bound reader"):
+        _workflow_events("on: push\n")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["${{ secrets.API_KEY }}", "${{ secrets['API_KEY'] }}", "${{  SeCrEtS . API_KEY }}"],
+)
+def test_secret_context_reader_detects_dot_and_bracket_forms(expression: str) -> None:
+    assert _uses_secret_context(expression)
+
+
+def test_ci_workflow_does_not_use_privileged_triggers_or_secrets() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "pull_request_target" not in _workflow_events(text)
+    assert not _uses_secret_context(text)
