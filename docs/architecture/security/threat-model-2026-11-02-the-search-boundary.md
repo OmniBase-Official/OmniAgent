@@ -17,6 +17,8 @@ and the agent exposes **six tools** to it: `calculate`, `get_current_time`,
 `read_file`, `list_directory`, `search_text`, `file_info`
 (`tools.py:270-800`).
 
+> **Note, 2026-12-07.** Since `5005039` (2026-11-12) the agent exposes **seven** tools; the seventh, `inspect_config_precedence`, is recorded as read-only in the [contract](agentic-mvp-contract-2026-11-03.md) amendment of 2026-11-26. The default endpoint is now `127.0.0.1:11434`, and `localhost` is refused. The `tools.py:270-800` range dates from the original text.
+
 **Every one of them is read-only.** There is no tool that writes a file,
 creates a directory, deletes anything, runs a command, or makes a link. That
 single fact decides most of what follows.
