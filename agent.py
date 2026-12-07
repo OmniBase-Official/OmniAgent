@@ -335,9 +335,6 @@ _THOUGHT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _ACTION_RE = re.compile(r"Action\s*:\s*([^\n]+)", re.IGNORECASE)
-_LINE_ACTION_RE = re.compile(
-    r"^[ \t]*Action[ \t]*:[ \t]*([^\r\n]+)", re.IGNORECASE | re.MULTILINE
-)
 
 #: Lines that begin a new ReAct block, and therefore end a Final Answer. The
 #: capture for the answer is DOTALL, so without this it runs to the end of the
@@ -602,21 +599,61 @@ def _normalise_action_name(raw_name: str) -> tuple[str, str | None]:
     return name, None
 
 
+def _line_action_value(line: str) -> str | None:
+    """Return an Action value if the line prefix contains only formatting marks."""
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char in " \t>*_`#+-":
+            index += 1
+            continue
+        if "0" <= char <= "9":
+            while index < len(line) and "0" <= line[index] <= "9":
+                index += 1
+            if index == len(line) or line[index] not in ".)":
+                return None
+            index += 1
+            continue
+        break
+
+    if line[index : index + 6].casefold() != "action":
+        return None
+    index += 6
+    if index < len(line) and (line[index].isalnum() or line[index] == "_"):
+        return None
+    while index < len(line) and line[index] in " \t":
+        index += 1
+    if index == len(line) or line[index] != ":":
+        return None
+    return line[index + 1 :]
+
+
 def _ignored_action_names(text: str, dispatched_action: str | None = None) -> tuple[str, ...]:
     """Collect ordered, unique line-anchored tool names other than the dispatch."""
     names: list[str] = []
     seen: set[str] = set()
-    for match in _LINE_ACTION_RE.finditer(text):
-        name, _inline_input = _normalise_action_name(match.group(1))
-        if (
-            not name
-            or name == dispatched_action
-            or _names_the_marker(name)
-            or name in seen
-        ):
-            continue
-        seen.add(name)
-        names.append(name)
+    cursor = 0
+    while cursor < len(text):
+        line_end = cursor
+        while line_end < len(text) and text[line_end] not in "\r\n":
+            line_end += 1
+        raw_value = _line_action_value(text[cursor:line_end])
+        if raw_value is not None:
+            name, _inline_input = _normalise_action_name(raw_value)
+            if (
+                name
+                and name != dispatched_action
+                and not _names_the_marker(name)
+                and name not in seen
+            ):
+                seen.add(name)
+                names.append(name)
+
+        if line_end == len(text):
+            break
+        cursor = line_end + 1
+        if text[line_end] == "\r" and cursor < len(text) and text[cursor] == "\n":
+            cursor += 1
     return tuple(names)
 
 

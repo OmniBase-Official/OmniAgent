@@ -1331,6 +1331,29 @@ def test_cohort_counts_ignored_disallowed_actions_without_recording_the_name(
     assert len(fake.calls) == 1
 
 
+@pytest.mark.parametrize(
+    "decoration",
+    ["", " ", "\t", "- ", "* ", "+ ", "1. ", "12) ", "> ", "# ", "**", "_", "`", "> - **"],
+)
+def test_cohort_marks_decorated_ignored_actions_as_policy_violations(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    decoration: str,
+) -> None:
+    observed, fake = _observe_synthetic_reply(
+        monkeypatch,
+        tmp_path,
+        reply=f"{decoration}Action: rm_rf\nFinal Answer: unchanged",
+        allowlist=("read_file",),
+    )
+
+    assert observed.execution_status == "policy_violation"
+    assert observed.tools_within_allowlist is False
+    assert observed.tools == ()
+    assert "rm_rf" not in repr(observed)
+    assert len(fake.calls) == 1
+
+
 def test_cohort_counts_a_disallowed_second_action_after_dispatching_the_first(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -378,6 +378,72 @@ def test_ignored_action_names_use_the_existing_normalization_and_deduplicate() -
     assert step.ignored_actions == ("rm_rf", "second_tool")
 
 
+@pytest.mark.parametrize(
+    "decoration",
+    ["", " ", "\t", "- ", "* ", "+ ", "1. ", "12) ", "> ", "# ", "**", "_", "`", "> - **"],
+)
+def test_decorated_action_lines_are_counted_consistently(
+    decoration: str,
+) -> None:
+    request = f"{decoration}Action: rm_rf"
+
+    dispatched = agent_module._parse(request)
+    ignored = agent_module._parse(f"{request}\nFinal Answer: done")
+
+    assert dispatched.action == "rm_rf"
+    assert ignored.final_answer == "done"
+    assert ignored.action is None
+    assert ignored.ignored_actions == ("rm_rf",)
+
+
+def test_markdown_decorated_action_label_and_name_are_normalized() -> None:
+    request = "**Action:** **rm_rf**"
+    dispatched = agent_module._parse(request)
+    step = agent_module._parse(f"{request}\nFinal Answer: done")
+
+    assert dispatched.action == "rm_rf"
+    assert step.ignored_actions == ("rm_rf",)
+
+
+def test_lone_carriage_return_separates_action_lines() -> None:
+    step = agent_module._parse("- Action: rm_rf\rFinal Answer: done")
+
+    assert step.final_answer == "done"
+    assert step.ignored_actions == ("rm_rf",)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Next Action: call Bob",
+        "The Action: x",
+        "Action Input: x",
+        "> - **Action Input:** x",
+        "- Actions: x",
+        "Reaction: x",
+        "Thought: x Action: y",
+    ],
+)
+def test_non_action_labels_and_mid_line_action_prose_are_not_ignored_actions(
+    line: str,
+) -> None:
+    step = agent_module._parse(f"{line}\nFinal Answer: done")
+
+    assert step.ignored_actions == ()
+
+
+def test_long_decoration_without_action_finishes_quickly() -> None:
+    reply = f"{'*' * 200_000} no action here\nFinal Answer: done"
+    started = perf_counter()
+
+    step = agent_module._parse(reply)
+
+    elapsed = perf_counter() - started
+    assert elapsed < 3.0
+    assert step.final_answer == "done"
+    assert step.ignored_actions == ()
+
+
 def test_parser_ignores_mid_line_prose_and_action_input_lines() -> None:
     reply = (
         "Thought: prose Next Action: rm_rf\n"
