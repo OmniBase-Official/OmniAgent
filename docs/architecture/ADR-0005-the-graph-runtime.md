@@ -29,6 +29,10 @@ question is reached.
    (§1: the MVP "does not run arbitrary commands, write or delete files, fetch
    network resources, load plugins, or delegate to other agents"; six tools, no
    new tool without a security review).
+   *Note, 2026-12-07: "six" is what the contract said on this ADR's date. Its
+   2026-11-26 amendment records seven (`inspect_config_precedence`, in the code
+   since `5005039`, 2026-11-12). The rule cited here, no new tool without a
+   security review, is unchanged.*
 2. **The threat model's criterion 2 rests on one sentence** — *the agent has no
    write tool* — and that sentence is what keeps attacker class 4 out of scope
    and `secure_search.py` parked.
@@ -125,7 +129,7 @@ consistently refused to do is widen the product quietly.
 
 | phase | what it is | contract fit |
 | --- | --- | --- |
-| **1. the graph, read-only** | `AgentState`, nodes, edges, the bounded transition loop, content-free checkpoints, the six existing tools behind the existing allowlists | **fits §1, §2, §5, §6 unchanged.** Nothing new is permitted to the model |
+| **1. the graph, read-only** | `AgentState`, nodes, edges, the bounded transition loop, content-free checkpoints, the six existing tools behind the existing allowlists *(seven today; see the note under Context, item 1)* | **fits §1, §2, §5, §6 unchanged.** Nothing new is permitted to the model |
 | **2. the AST context slice** | stdlib `ast` dependency graph, minimal slices, `IMPORTS`/`CALLS`/`MUTATES` edges | **fits unchanged.** It reads files through `Workspace`; it adds no tool and no capability |
 | **3. the verifier and escalation** | `VerifierNode` acceptance rules, retry budget, `HumanEscalationNode` | **fits unchanged**, and it is the phase that makes the runtime honest: a bounded machine that cannot say "I give up" just spends its budget |
 | **4. the worker that edits** | writing files, running commands | **does not fit.** Needs: §1 rewritten to permit a write capability; a new tool with its own security review; **threat-model criterion 2 re-answered, because its premise is deleted**; attacker class 4 re-opened; and the `secure_search.py` ruling revisited. **Gated — OWNER'S, and not a phase to slip into.** |

@@ -17,7 +17,7 @@ document for the package move in their place.
 |---|---|
 | `agent.py` | Runtime: hand-written ReAct loop, prompt, model client, history, response parsing. **Held by brief 14 as of this baseline.** |
 | `main.py` | Runtime: CLI, preflight, workspace setup, REPL. The documented command is `python main.py`; there is no installed entry point. |
-| `tools.py` | Runtime: typed model-facing tool registry and the six implementations. |
+| `tools.py` | Runtime: typed model-facing tool registry and the six implementations. *Note, 2026-12-07: seven since `5005039` (2026-11-12); see the 2026-11-26 amendment of the [contract](security/agentic-mvp-contract-2026-11-03.md).* |
 | `sandbox.py` | Security boundary: workspace path admission and bounded read access. A leash on model-selected reads, not process isolation. |
 | `config.py`, `omniagent.toml` | Layered settings and shipped defaults. **Held by brief 14.** The built-in default model (`agent.py:36`) and the TOML default (`omniagent.toml:4`) disagree. |
 | `observability.py` | Structured JSONL logs, field-name redaction, truncation. |

@@ -22,6 +22,11 @@ a fixed system prompt and a typed registry of six tools, then sends
 OpenAI-compatible chat completions to a configurable endpoint whose default is
 `http://localhost:11434/v1` (`agent.py:34`).
 
+> **Note, 2026-12-07.** The registry has held **seven** tools since `5005039`
+> (2026-11-12); the seventh is `inspect_config_precedence`. The
+> [contract](security/agentic-mvp-contract-2026-11-03.md) records it since its
+> 2026-11-26 amendment.
+
 The model proposes at most one action per reply. Application code parses the
 response, validates tool arguments, dispatches only registered tools, and
 returns a real observation to the model. Naming an unregistered tool does not
@@ -86,7 +91,7 @@ sentence stays wrong until someone rewrites it.
 | CLI/configuration | `main.py` handles command parsing, config resolution, logging, workspace setup, model preflight, one-shot answers and the REPL. `config.py` defines precedence: CLI, environment, `.env`, profile, defaults, built-in. |
 | ReAct loop | `agent.py` owns prompt generation, model calls, response parsing, retry handling, bounded steps, per-turn scratchpad, and cross-turn user-question/final-answer history. |
 | Model transport | `agent.py` constructs the OpenAI-compatible client with `AgentConfig.base_url`; default is `http://localhost:11434/v1`. Local routing is a default, not enforced egress control. **Two retry layers exist** — the client at `max_retries=0` (`agent.py:443`) and the agent's own default of 2 (`agent.py:261`); the contract requires both recorded. |
-| Tool registry | `tools.py` defines typed schemas and six tools. Verified at this baseline: `python -c "import tools; print(list(tools.TOOLS))"` returns `calculate`, `get_current_time`, `file_info`, `read_file`, `list_directory`, `search_text`. The catalogue in the system prompt is rendered from the registry. |
+| Tool registry | `tools.py` defines typed schemas and six tools. Verified at this baseline: `python -c "import tools; print(list(tools.TOOLS))"` returns `calculate`, `get_current_time`, `file_info`, `read_file`, `list_directory`, `search_text`. The catalogue in the system prompt is rendered from the registry. *Note, 2026-12-07: the same command at `90f5b60` returns seven names, adding `inspect_config_precedence` (in the code since `5005039`, 2026-11-12; in the contract since its 2026-11-26 amendment). `FIXED_TOOL_ALLOWLIST` (`tools.py:301`) holds those seven.* |
 | Workspace boundary | `sandbox.py` admits model-selected paths within the configured workspace, applies hidden/credential/transcript denials and read-size/binary checks, and provides bounded file facts. **It is a model-read leash, not process isolation**, and the approved threat model says so in its own words. |
 | Logging | `observability.py` emits JSON Lines to a configured file and/or stderr. It applies field-name credential redaction and length limits, but deliberately records content used by dataset export. **Contract delta: the approved policy is quiet and sanitized by default; `verbose` defaults to `True` (`agent.py:260`) and `agent.py:493` and `:869` print the full `base_url`, which the contract forbids.** Readiness block B. |
 | Dataset/evaluation | Root dataset utilities and `scripts/` collect logs, export/validate examples, fingerprint prompt provenance, publish bundles, and run evaluations. They are operator-run, not model-facing tools. **`dataset_provenance.py` is a ninth root module that the wheel does not ship — see ADR-0002.** |

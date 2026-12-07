@@ -36,7 +36,7 @@ that does not spend budget is how a bounded machine becomes an unbounded one.
 | --- | --- | --- | --- |
 | `PlannerNode` | `goal`, the dependency graph's shape | the model | tools |
 | `ContextRetrieverNode` | the dependency graph, `Workspace` | `read_file`, `list_directory`, `search_text`, `file_info` | the model |
-| `WorkerNode` (phases 1–3) | `ast_context_slice` | the model, the six allowed tools **through the existing dispatcher** | write anything |
+| `WorkerNode` (phases 1–3) | `ast_context_slice` | the model, the allowed tools (at most the seven in `FIXED_TOOL_ALLOWLIST`) **through the existing dispatcher** | write anything |
 | `VerifierNode` | the worker's result, the slice | the model, read-only tools | accept its own output |
 | `HumanEscalationNode` | everything in memory | nothing | continue by itself |
 
@@ -217,9 +217,12 @@ output.** *Red test:* `test_the_dependency_graph_is_not_rebuilt_mid_run`.
 
 ## (f) Tool contracts and the sandbox boundary
 
-The graph runtime **adds no tool and no capability**. It calls the same six
-tools through the same dispatcher, and the boundary is the one that already
-exists on the canonical line (`5005039`):
+The graph runtime **adds no tool and no capability**. It calls the same seven
+tools (`FIXED_TOOL_ALLOWLIST`; *amended 2026-12-07: this said six, although the
+code at `5005039` already registered seven, and the
+[contract](security/agentic-mvp-contract-2026-11-03.md) records the seventh
+since 2026-11-26*) through the same dispatcher, and the boundary is the one that
+already exists on the canonical line (`5005039`):
 
 - `Workspace.resolve` / `read_text` / `read_text_range` / `describe` /
   `list_dir`, with the hard-link guard, the hidden/credential/denied rules, the

@@ -23,6 +23,13 @@ search, and file metadata. The file tools are read-only and scoped by
 arbitrary shell, file-write, network-fetch, plugin, or multi-agent capability.
 Verified at this baseline by importing the registry, not by reading it.
 
+> **Note, 2026-12-07.** Since `5005039` (2026-11-12) there are **seven** tools.
+> The seventh, `inspect_config_precedence`, parses one workspace Python file
+> without running it and returns the layer labels and branch conditions of its
+> `resolve()` function, within fixed length limits. The
+> [contract](security/agentic-mvp-contract-2026-11-03.md) records it since its
+> 2026-11-26 amendment, which also names the risks still open.
+
 This describes the ReAct tool registry only. Operator-run training and
 maintenance workflows can download packages and models, clone `llama.cpp`,
 invoke local processes, publish datasets to a selected destination, and
@@ -72,6 +79,11 @@ going public is itself the decision the contract requires.
   Pydantic argument schemas. Unknown names do not create new capabilities.
   `calculate` walks an allowlisted AST rather than calling `eval()`. **There
   is no per-task allowlist** — contract gate 2, unassigned.
+  *Note, 2026-12-07 (source at `90f5b60`): there are seven entries now. A
+  per-task allowlist exists since `9c60c00` (2026-11-11): `allowed_tools`
+  (`agent.py:725-727`, `tools.py:458`). It can only narrow the fixed list, and
+  an agent built without it allows all seven. This records that the code
+  exists, not that contract gate 2 has been accepted.*
 - **Read boundary:** `sandbox.py` resolves candidate paths under a configured
   workspace; refuses hidden and credential-like paths, selected
   key/certificate suffixes, non-regular files, UNC/NUL paths, binary content,
