@@ -75,6 +75,13 @@ going public is itself the decision the contract requires.
   TOML, `.env`, environment, or CLI values. **The application does not enforce
   localhost-only egress at this baseline.** Prompts and observations are sent
   to the configured endpoint. Contract gate 1 (brief 14) exists to close this.
+  *Note, 2026-12-07 (source at `90f5b60`): the default is now
+  `http://127.0.0.1:11434/v1` (`agent.py:59`). Since `9c60c00` (2026-11-11) a
+  value that is not an HTTP loopback IP literal, `localhost` included, is
+  refused, and the model client rechecks each request (`agent.py:85`, `:109`).
+  This covers the agent's model client only, not the operator-run training
+  workflows, and it records that the code exists, not that contract gate 1 has
+  been accepted.*
 - **Narrow model tools:** `tools.py` defines six registry entries with
   Pydantic argument schemas. Unknown names do not create new capabilities.
   `calculate` walks an allowlisted AST rather than calling `eval()`. **There

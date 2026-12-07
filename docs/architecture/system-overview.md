@@ -25,7 +25,9 @@ OpenAI-compatible chat completions to a configurable endpoint whose default is
 > **Note, 2026-12-07.** The registry has held **seven** tools since `5005039`
 > (2026-11-12); the seventh is `inspect_config_precedence`. The
 > [contract](security/agentic-mvp-contract-2026-11-03.md) records it since its
-> 2026-11-26 amendment.
+> 2026-11-26 amendment. The default endpoint is now
+> `http://127.0.0.1:11434/v1` (`agent.py:59` at `90f5b60`), and an endpoint
+> that is not loopback is refused.
 
 The model proposes at most one action per reply. Application code parses the
 response, validates tool arguments, dispatches only registered tools, and
@@ -36,6 +38,14 @@ create that capability.
 defaulted, and requires a per-task tool allowlist the dispatcher honours.
 Neither exists in this source. Gate 1 is brief 14, in flight; gate 2 is
 unassigned.
+
+> **Note, 2026-12-07 (source at `90f5b60`).** Both exist since `9c60c00`
+> (2026-11-11). `validate_loopback_url` (`agent.py:85`) accepts only `http` on a
+> loopback IP literal, so `localhost` is refused, and `LoopbackOnlyTransport`
+> (`agent.py:109`) rechecks each request, with redirects and environment
+> proxies off. The per-task allowlist is `allowed_tools` (`agent.py:725-727`,
+> `tools.py:458`); an agent built without it allows the whole fixed list. This
+> records that the code exists, not that either gate has been accepted.
 
 ## Runtime and data flow
 
@@ -84,13 +94,19 @@ repository workflow, which downloads packages and model weights and clones
 enforcing loopback; it does not touch the training workflow, and the README
 sentence stays wrong until someone rewrites it.
 
+> **Note, 2026-12-07.** `base_url` is still configurable, but only to a loopback
+> IP literal; the agent now refuses a non-local endpoint before it connects.
+> Loopback does not prove that the server there is Ollama or trustworthy
+> ([contract](security/agentic-mvp-contract-2026-11-03.md), section 2). The
+> training workflow's network use is a separate matter and is not covered.
+
 ## Components
 
 | Component | Responsibility and evidence |
 |---|---|
 | CLI/configuration | `main.py` handles command parsing, config resolution, logging, workspace setup, model preflight, one-shot answers and the REPL. `config.py` defines precedence: CLI, environment, `.env`, profile, defaults, built-in. |
 | ReAct loop | `agent.py` owns prompt generation, model calls, response parsing, retry handling, bounded steps, per-turn scratchpad, and cross-turn user-question/final-answer history. |
-| Model transport | `agent.py` constructs the OpenAI-compatible client with `AgentConfig.base_url`; default is `http://localhost:11434/v1`. Local routing is a default, not enforced egress control. **Two retry layers exist** — the client at `max_retries=0` (`agent.py:443`) and the agent's own default of 2 (`agent.py:261`); the contract requires both recorded. |
+| Model transport | `agent.py` constructs the OpenAI-compatible client with `AgentConfig.base_url`; default is `http://localhost:11434/v1`. Local routing is a default, not enforced egress control. **Two retry layers exist** — the client at `max_retries=0` (`agent.py:443`) and the agent's own default of 2 (`agent.py:261`); the contract requires both recorded. *Note, 2026-12-07 (source at `90f5b60`): the default is now `http://127.0.0.1:11434/v1` (`agent.py:59`), and loopback is enforced for this client since `9c60c00`, 2026-11-11 (`agent.py:85`, `:109`; redirects and environment proxies off). It is a check inside the process, not an operating-system egress control. The two retry layers are now at `agent.py:160` with `:498` (client, fixed at 0) and `agent.py:501-502` (agent, default 2).* |
 | Tool registry | `tools.py` defines typed schemas and six tools. Verified at this baseline: `python -c "import tools; print(list(tools.TOOLS))"` returns `calculate`, `get_current_time`, `file_info`, `read_file`, `list_directory`, `search_text`. The catalogue in the system prompt is rendered from the registry. *Note, 2026-12-07: the same command at `90f5b60` returns seven names, adding `inspect_config_precedence` (in the code since `5005039`, 2026-11-12; in the contract since its 2026-11-26 amendment). `FIXED_TOOL_ALLOWLIST` (`tools.py:301`) holds those seven.* |
 | Workspace boundary | `sandbox.py` admits model-selected paths within the configured workspace, applies hidden/credential/transcript denials and read-size/binary checks, and provides bounded file facts. **It is a model-read leash, not process isolation**, and the approved threat model says so in its own words. |
 | Logging | `observability.py` emits JSON Lines to a configured file and/or stderr. It applies field-name credential redaction and length limits, but deliberately records content used by dataset export. **Contract delta: the approved policy is quiet and sanitized by default; `verbose` defaults to `True` (`agent.py:260`) and `agent.py:493` and `:869` print the full `base_url`, which the contract forbids.** Readiness block B. |
@@ -141,6 +157,8 @@ the preflight record has to read it, not assume it.
 1. **Configuration to endpoint:** invalid settings fail configuration;
    changing `base_url` changes where content is sent. The application does not
    enforce localhost-only egress at this baseline.
+   *Note, 2026-12-07: it now refuses a `base_url` that is not a loopback IP
+   literal.*
 2. **Model to dispatcher:** malformed output, unknown tools, invalid inputs,
    repeated actions, and step exhaustion can cause errors or stop a turn. A
    syntactically valid final answer can still be wrong.
