@@ -65,6 +65,30 @@ def test_a_clean_dataset_passes(tmp_path: Path) -> None:
     assert report.warnings == []
 
 
+def test_mixed_dataset_preserves_report_order_and_counts(tmp_path: Path) -> None:
+    path = tmp_path / "mixed.jsonl"
+    path.write_text(
+        "\n".join(
+            [json.dumps(clean(0)), json.dumps(clean(0)), "not json", json.dumps(clean(1))]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = validate_file(path, min_examples=4)
+
+    assert report.examples == 3
+    assert report.roles == {"system": 3, "user": 6, "assistant": 6}
+    assert dict(report.actions) == {"calculate": 3}
+    assert report.turn_lengths == [5, 5, 5]
+    assert report.warnings == [
+        "only 3 examples; at least 4 is advisable before fine-tuning",
+        "1 duplicate example(s)",
+    ]
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith("line 3: not valid JSON (")
+
+
 @pytest.mark.parametrize(
     ("messages", "fragment"),
     [
@@ -240,6 +264,48 @@ def test_oversized_json_integer_is_a_validation_error(tmp_path: Path) -> None:
 
     assert not report.ok
     assert any("invalid or oversized integer" in error for error in report.errors)
+
+
+def test_json_parser_recursion_error_is_reported_as_validation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "parser-recursion.jsonl"
+    path.write_text(
+        '{"messages": [{"role": "system", "content": "You are OmniAgent."}]}\n',
+        encoding="utf-8",
+    )
+
+    def raise_recursion(*_args: object, **_kwargs: object) -> object:
+        raise RecursionError("simulated parser depth")
+
+    monkeypatch.setattr(json, "loads", raise_recursion)
+
+    report = validate_file(path)
+
+    assert report.errors == ["line 1: JSON nesting is too deep"]
+    assert report.examples == 0
+
+
+def test_message_normalization_recursion_error_is_reported_as_validation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "normalization-recursion.jsonl"
+    path.write_text(
+        '{"messages": [{"role": "system", "content": "You are OmniAgent."},'
+        '{"role": "user", "content": "Hello."},'
+        '{"role": "assistant", "content": "Response."}]}\n',
+        encoding="utf-8",
+    )
+
+    def raise_recursion(*_args: object, **_kwargs: object) -> object:
+        raise RecursionError("simulated normalization depth")
+
+    monkeypatch.setattr(json, "dumps", raise_recursion)
+
+    report = validate_file(path)
+
+    assert report.errors == ["line 1: messages cannot be normalized safely"]
+    assert report.examples == 0
 
 
 # --------------------------------------------------------------------------- #
