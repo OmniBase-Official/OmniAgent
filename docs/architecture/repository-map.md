@@ -34,7 +34,7 @@ document for the package move in their place.
 | `.github/workflows/ci.yml` | Hosted lint, type-check and test gates, after an **editable** install — which is why it cannot see the ADR-0002 defect. |
 | `.github/workflows/waka-readme.yml` | Removed after this baseline (see `CHANGELOG.md`); `ci.yml` is the only workflow here now. |
 | `pyproject.toml` | Packaging and all three static-analysis path lists. **The module list is maintained in three places and two of them disagree** (ADR-0002). |
-| `requirements.txt`, `LICENSE`, `README.md`, `NEXT_CHAT.md` | Contributor entry points. `README.md:7` claims "Nothing leaves localhost", which is too broad; `NEXT_CHAT.md` is 1,101 lines and half superseded. |
+| `requirements.txt`, `LICENSE`, `README.md`, `NEXT_CHAT.md` | Contributor entry points. `README.md:7` claims "Nothing leaves localhost", which is too broad; `NEXT_CHAT.md` is 1,101 lines and half superseded. *Note, 2026-12-07: `NEXT_CHAT.md` is no longer tracked (removed in `9c60c00`, 2026-11-11), and `tests/test_no_next_chat.py` fails if one appears.* |
 | `data/`, `models/` | Referenced by source and docs, **absent from `git ls-tree HEAD`.** Operator-managed local locations; assume nothing about their contents or provenance. |
 | `omniagent-core` | Not on `main`. Branch `core-offline-runtime` (`fd5176a`), gated by `.github/workflows/core.yml` on a pinned `ubuntu-24.04`. Not merged; merging is undecided. |
 
