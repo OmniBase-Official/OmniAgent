@@ -180,26 +180,73 @@ def _json_nesting_is_too_deep(text: str) -> bool:
     return False
 
 
-def validate_file(  # noqa: PLR0912, PLR0915 - one branch per validation failure mode
-    path: Path, *, min_examples: int = DEFAULT_MIN_EXAMPLES
-) -> Report:
-    """Validate a JSON-lines chat dataset."""
-    report = Report()
-
+def _check_dataset_file(path: Path, report: Report) -> bool:
     try:
         if not path.is_file():
             report.errors.append(f"no such dataset: {path}")
-            return report
+            return False
         size = path.stat().st_size
         if size > MAX_DATASET_BYTES:
             report.errors.append(
                 f"dataset is {size} bytes, over the {MAX_DATASET_BYTES}-byte limit"
             )
-            return report
+            return False
     except OSError as exc:
         report.errors.append(f"could not inspect dataset: {exc.strerror or exc}")
-        return report
+        return False
+    return True
 
+
+def _record_dataset_line(
+    line: str, number: int, report: Report, digests: Counter[str]
+) -> None:
+    where = f"line {number}"
+    if _json_nesting_is_too_deep(line):
+        report.errors.append(f"{where}: JSON nesting is too deep")
+        return
+
+    try:
+        example = json.loads(line)
+    except json.JSONDecodeError as exc:
+        report.errors.append(f"{where}: not valid JSON ({exc.msg})")
+        return
+    except ValueError:
+        report.errors.append(f"{where}: JSON contains an invalid or oversized integer")
+        return
+    except (RecursionError, MemoryError):
+        report.errors.append(f"{where}: JSON nesting is too deep")
+        return
+    if not isinstance(example, dict) or "messages" not in example:
+        report.errors.append(f"{where}: missing a 'messages' key")
+        return
+
+    messages = example["messages"]
+    problems = check_shape(messages, where)
+    if problems:
+        report.errors.extend(problems)
+        return
+
+    try:
+        canonical = json.dumps(messages, sort_keys=True).encode("utf-8")
+    except (MemoryError, RecursionError, TypeError, ValueError):
+        report.errors.append(f"{where}: messages cannot be normalized safely")
+        return
+
+    report.examples += 1
+    report.turn_lengths.append(len(messages))
+    digests[hashlib.sha256(canonical).hexdigest()] += 1
+
+    for message in messages:
+        role, content = str(message["role"]), str(message["content"])
+        report.roles[role] += 1
+        report.chars += len(content)
+        for label in find_secrets(content):
+            report.errors.append(f"{where}: {label} found in the {role} turn")
+        if role == "assistant":
+            report.actions.update(_actions_in(content))
+
+
+def _scan_dataset(path: Path, report: Report) -> Counter[str]:
     digests: Counter[str] = Counter()
     total_bytes = 0
     records_seen = 0
@@ -241,54 +288,15 @@ def validate_file(  # noqa: PLR0912, PLR0915 - one branch per validation failure
                         f"dataset exceeded the {MAX_DATASET_EXAMPLES}-record limit"
                     )
                     break
-                where = f"line {number}"
-
-                if _json_nesting_is_too_deep(line):
-                    report.errors.append(f"{where}: JSON nesting is too deep")
-                    continue
-
-                try:
-                    example = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    report.errors.append(f"{where}: not valid JSON ({exc.msg})")
-                    continue
-                except ValueError:
-                    report.errors.append(f"{where}: JSON contains an invalid or oversized integer")
-                    continue
-                except (RecursionError, MemoryError):
-                    report.errors.append(f"{where}: JSON nesting is too deep")
-                    continue
-                if not isinstance(example, dict) or "messages" not in example:
-                    report.errors.append(f"{where}: missing a 'messages' key")
-                    continue
-
-                messages = example["messages"]
-                problems = check_shape(messages, where)
-                if problems:
-                    report.errors.extend(problems)
-                    continue
-
-                try:
-                    canonical = json.dumps(messages, sort_keys=True).encode("utf-8")
-                except (MemoryError, RecursionError, TypeError, ValueError):
-                    report.errors.append(f"{where}: messages cannot be normalized safely")
-                    continue
-
-                report.examples += 1
-                report.turn_lengths.append(len(messages))
-                digests[hashlib.sha256(canonical).hexdigest()] += 1
-
-                for message in messages:
-                    role, content = str(message["role"]), str(message["content"])
-                    report.roles[role] += 1
-                    report.chars += len(content)
-                    for label in find_secrets(content):
-                        report.errors.append(f"{where}: {label} found in the {role} turn")
-                    if role == "assistant":
-                        report.actions.update(_actions_in(content))
+                _record_dataset_line(line, number, report, digests)
     except OSError as exc:
         report.errors.append(f"could not read dataset: {exc.strerror or exc}")
+    return digests
 
+
+def _add_quality_warnings(
+    report: Report, digests: Counter[str], min_examples: int
+) -> None:
     if report.examples == 0 and not report.errors:
         report.errors.append("the dataset is empty")
     if 0 < report.examples < min_examples:
@@ -302,7 +310,19 @@ def validate_file(  # noqa: PLR0912, PLR0915 - one branch per validation failure
     if report.examples > 1 and len(digests) == 1:
         report.warnings.append("every example is identical")
     if report.examples and not report.actions:
-        report.warnings.append("no Action lines found; this dataset will not teach tool use")
+        report.warnings.append(
+            "no Action lines found; this dataset will not teach tool use"
+        )
+
+
+def validate_file(path: Path, *, min_examples: int = DEFAULT_MIN_EXAMPLES) -> Report:
+    """Validate a JSON-lines chat dataset."""
+    report = Report()
+    if not _check_dataset_file(path, report):
+        return report
+
+    digests = _scan_dataset(path, report)
+    _add_quality_warnings(report, digests, min_examples)
     return report
 
 
