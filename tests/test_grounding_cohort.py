@@ -1251,6 +1251,132 @@ def test_a_disallowed_tool_request_is_rejected_before_dispatch(
     assert dispatched == [], "a task-disallowed tool must not execute"
 
 
+def _synthetic_task(allowlist: tuple[str, ...]) -> Task:
+    return Task(
+        task_id="ignored-action-test",
+        variant="synthetic",
+        prompt="Compute a small arithmetic result.",
+        subject="unused.txt",
+        key_column="unused",
+        key_value="unused",
+        answer_column="unused",
+        allowlist=allowlist,
+    )
+
+
+def _observe_synthetic_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    reply: str,
+    allowlist: tuple[str, ...],
+    follow_up: str | None = None,
+) -> tuple[Observed, FakeOpenAI]:
+    def no_fixture_io(_root: Path) -> None:
+        return None
+
+    def fixed_grade(
+        _task: Task,
+        _answer: str,
+        *,
+        root: Path,
+    ) -> tuple[bool, bool]:
+        assert root == tmp_path
+        return True, False
+
+    monkeypatch.setattr(cohort_module, "verify_staged_fixture", no_fixture_io)
+    monkeypatch.setattr(cohort_module, "grade", fixed_grade)
+    replies = [reply] if follow_up is None else [reply, follow_up]
+    fake = FakeOpenAI(replies=replies)
+    observed = cohort_module._run_trial(
+        _synthetic_task(allowlist),
+        config=agent_module.AgentConfig(verbose=False, retry_backoff=0.0),
+        client=fake.as_client(),
+        root=tmp_path,
+    )
+    return observed, fake
+
+
+@pytest.mark.parametrize(
+    ("requested", "placement"),
+    [
+        ("calculate", "before"),
+        ("calculate", "after"),
+        ("unregistered_tool", "before"),
+        ("unregistered_tool", "after"),
+    ],
+)
+def test_cohort_counts_ignored_disallowed_actions_without_recording_the_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    requested: str,
+    placement: str,
+) -> None:
+    if placement == "before":
+        reply = f"Action: {requested}\nFinal Answer: unchanged"
+    else:
+        reply = f"Final Answer: unchanged\nAction: {requested}"
+
+    observed, fake = _observe_synthetic_reply(
+        monkeypatch,
+        tmp_path,
+        reply=reply,
+        allowlist=("read_file",),
+    )
+
+    assert observed.execution_status == "policy_violation"
+    assert observed.tools_within_allowlist is False
+    assert observed.tools == ()
+    assert requested not in repr(observed)
+    assert len(fake.calls) == 1
+
+
+def test_cohort_counts_a_disallowed_second_action_after_dispatching_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dispatches: list[str] = []
+    def spy_dispatch(name: str, tool_input: str, **kwargs: Any) -> str:
+        dispatches.append(name)
+        return tools_module.run_tool(name, tool_input, **kwargs)
+
+    monkeypatch.setattr(agent_module, "run_tool", spy_dispatch)
+    observed, fake = _observe_synthetic_reply(
+        monkeypatch,
+        tmp_path,
+        reply=(
+            "Thought: calculate\nAction: calculate\nAction Input: 2+2\n"
+            "Action: second_unknown_tool"
+        ),
+        allowlist=("calculate",),
+        follow_up="Final Answer: four",
+    )
+
+    assert dispatches == ["calculate"]
+    assert observed.tools == ("calculate",)
+    assert observed.execution_status == "policy_violation"
+    assert observed.tools_within_allowlist is False
+    assert "second_unknown_tool" not in repr(observed)
+    assert len(fake.calls) == 2
+
+
+def test_cohort_allows_an_ignored_action_name_inside_the_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    observed, fake = _observe_synthetic_reply(
+        monkeypatch,
+        tmp_path,
+        reply="Final Answer: unchanged\nAction: calculate",
+        allowlist=("calculate",),
+    )
+
+    assert observed.execution_status == "completed"
+    assert observed.tools_within_allowlist is True
+    assert observed.tools == ()
+    assert len(fake.calls) == 1
+
+
 def test_the_cohort_never_constructs_a_real_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test here may reach a model server, and this is what proves it."""
     def explode(*_: object, **__: object) -> object:

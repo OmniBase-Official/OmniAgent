@@ -335,6 +335,9 @@ _THOUGHT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _ACTION_RE = re.compile(r"Action\s*:\s*([^\n]+)", re.IGNORECASE)
+_LINE_ACTION_RE = re.compile(
+    r"^[ \t]*Action[ \t]*:[ \t]*([^\r\n]+)", re.IGNORECASE | re.MULTILINE
+)
 
 #: Lines that begin a new ReAct block, and therefore end a Final Answer. The
 #: capture for the answer is DOTALL, so without this it runs to the end of the
@@ -552,6 +555,7 @@ class Step(BaseModel):
 
     thought: str = ""
     action: str | None = None
+    ignored_actions: tuple[str, ...] = ()
     action_input: str | None = None
     observation: str | None = None
     final_answer: str | None = None
@@ -589,6 +593,33 @@ def model_is_installed(requested: str, available: Iterable[str]) -> bool:
     return any(name in candidates for name in available)
 
 
+def _normalise_action_name(raw_name: str) -> tuple[str, str | None]:
+    """Return the tool name and optional inline input from an Action value."""
+    name = raw_name.strip().strip("`*[] ").rstrip(".")
+    inline = _INLINE_CALL_RE.match(name)
+    if inline:
+        return inline.group(1), inline.group(2)
+    return name, None
+
+
+def _ignored_action_names(text: str, dispatched_action: str | None = None) -> tuple[str, ...]:
+    """Collect ordered, unique line-anchored tool names other than the dispatch."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for match in _LINE_ACTION_RE.finditer(text):
+        name, _inline_input = _normalise_action_name(match.group(1))
+        if (
+            not name
+            or name == dispatched_action
+            or _names_the_marker(name)
+            or name in seen
+        ):
+            continue
+        seen.add(name)
+        names.append(name)
+    return tuple(names)
+
+
 def _parse(text: str) -> Step:
     """Turn one raw model reply into a structured :class:`Step`."""
     step = Step(raw=text)
@@ -602,6 +633,7 @@ def _parse(text: str) -> Step:
         answer = _answer_only(final.group(1))
         if answer:
             step.final_answer = answer
+            step.ignored_actions = _ignored_action_names(text)
             return step
         # A Final Answer marker followed straight by another block is not an
         # answer, so nothing is presented as one. Falling through honours what
@@ -610,18 +642,16 @@ def _parse(text: str) -> Step:
 
     action = _ACTION_RE.search(text)
     if not action:
+        step.ignored_actions = _ignored_action_names(text)
         return step
 
-    name = action.group(1).strip().strip("`*[] ").rstrip(".")
+    name, inline_input = _normalise_action_name(action.group(1))
     raw_input_match = _ACTION_INPUT_RE.search(text)
     raw_input = raw_input_match.group(1) if raw_input_match else ""
 
     # Tolerate "Action: calculate(2 + 2)" by unpacking the call itself.
-    inline = _INLINE_CALL_RE.match(name)
-    if inline:
-        name = inline.group(1)
-        if not raw_input.strip():
-            raw_input = inline.group(2)
+    if inline_input is not None and not raw_input.strip():
+        raw_input = inline_input
 
     if _names_the_marker(name):
         # The model put the marker in the slot it has been taught to put a verb
@@ -634,9 +664,11 @@ def _parse(text: str) -> Step:
         answer = _answer_only(raw_input)
         if answer:
             step.final_answer = answer
+        step.ignored_actions = _ignored_action_names(text)
         return step
 
     step.action = name
+    step.ignored_actions = _ignored_action_names(text, name)
     step.action_input = _clean_action_input(raw_input)
     return step
 

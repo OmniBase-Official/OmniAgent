@@ -669,7 +669,12 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
     trace = agent.last_trace
     tools = tuple(step.action for step in trace if step.action)
     statuses = tuple(_tool_category(step.observation) for step in trace if step.action)
-    disallowed = tuple(name for name in tools if name not in task.allowlist)
+    disallowed = tuple(name for name in tools if name not in task.allowlist) + tuple(
+        name
+        for step in trace
+        for name in step.ignored_actions
+        if name not in task.allowlist
+    )
     # The agent only forces a reply once its budget is gone, so a turn with no
     # final answer inside max_steps is an exhausted one.
     exhausted = not any(

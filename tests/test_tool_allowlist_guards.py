@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from time import perf_counter
 from typing import Any
 
 import pytest
@@ -331,4 +332,107 @@ def test_g2g_fast_route_refuses_without_running_the_tool(
     assert named in answer
     assert calls == []
     assert fake.calls == []
+
+
+@pytest.mark.parametrize("requested", ["calculate", "unregistered_tool"])
+def test_final_answer_records_preceding_non_dispatched_action_without_changing_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    requested: str,
+) -> None:
+    dispatched: list[str] = []
+    spy_on_dispatcher(monkeypatch, dispatched)
+    fake = FakeOpenAI(
+        replies=[f"Thought: done\nAction: {requested}\nFinal Answer: unchanged answer"]
+    )
+    printed: list[str] = []
+    subject = ReActAgent(
+        config=AgentConfig(verbose=False, retry_backoff=0.0),
+        client=fake.as_client(),
+        printer=printed.append,
+        allowed_tools={"read_file"},
+    )
+
+    answer = subject.run("question")
+
+    assert answer == "unchanged answer"
+    assert dispatched == []
+    assert len(fake.calls) == 1
+    assert subject.last_trace[0].action is None
+    assert subject.last_trace[0].ignored_actions == (requested,)
+    assert requested not in "\n".join(printed)
+
+
+def test_ignored_action_names_use_the_existing_normalization_and_deduplicate() -> None:
+    reply = (
+        "Final Answer: unchanged\r\n"
+        "  Action: **rm_rf**\r\n"
+        "\tACTION: `rm_rf`\r\n"
+        "Action: rm_rf(x)\r\n"
+        "  Action: rm_rf.\r\n"
+        "Action: second_tool"
+    )
+
+    step = agent_module._parse(reply)
+
+    assert step.final_answer == "unchanged"
+    assert step.ignored_actions == ("rm_rf", "second_tool")
+
+
+def test_parser_ignores_mid_line_prose_and_action_input_lines() -> None:
+    reply = (
+        "Thought: prose Next Action: rm_rf\n"
+        "Final Answer: Next Action: rm_rf is only prose\n"
+        "Action Input: not_a_tool"
+    )
+
+    step = agent_module._parse(reply)
+
+    assert step.final_answer == "Next Action: rm_rf is only prose"
+    assert step.action is None
+    assert step.ignored_actions == ()
+
+
+def test_parser_initializes_ignored_actions_on_non_action_and_marker_returns() -> None:
+    assert agent_module._parse("plain reply").ignored_actions == ()
+    assert agent_module._parse("Action: Final Answer").ignored_actions == ()
+
+
+def test_primary_inline_action_uses_the_shared_action_normalizer() -> None:
+    step = agent_module._parse("Action: calculate(2 + 2)")
+
+    assert step.action == "calculate"
+    assert step.action_input == "2 + 2"
+    assert step.ignored_actions == ()
+
+
+def test_forced_final_reply_records_ignored_actions_after_the_step_budget() -> None:
+    fake = FakeOpenAI(
+        replies=[
+            "Thought: calculate\nAction: calculate\nAction Input: 1+1",
+            "Final Answer: 2\nAction: after_budget_tool",
+        ]
+    )
+    subject = ReActAgent(
+        config=AgentConfig(verbose=False, max_steps=1, retry_backoff=0.0),
+        client=fake.as_client(),
+        printer=lambda _: None,
+        allowed_tools={"calculate"},
+    )
+
+    assert subject.run("add one and one") == "2"
+    assert len(subject.last_trace) == 2
+    assert subject.last_trace[-1].action is None
+    assert subject.last_trace[-1].ignored_actions == ("after_budget_tool",)
+
+
+def test_long_action_reply_keeps_a_disallowed_name_after_many_allowed_requests() -> None:
+    reply = "\r\n".join(["Action: calculate"] * 20_000 + ["Action: rm_rf"])
+    started = perf_counter()
+
+    step = agent_module._parse(reply)
+
+    elapsed = perf_counter() - started
+    assert elapsed < 3.0
+    assert step.action == "calculate"
+    assert step.ignored_actions == ("rm_rf",)
 
