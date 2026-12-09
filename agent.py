@@ -37,6 +37,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel, Field, field_validator
 
 import observability as obs
+from patch_approval import PatchProposal, PatchProposalError, stage_patch
 from sandbox import Workspace, workspace_scope
 from tools import (
     FIXED_INTERNAL_CAPABILITY_ALLOWLIST,
@@ -350,6 +351,7 @@ _ACTION_INPUT_RE = re.compile(
     r"Action\s*Input\s*:\s*(.*?)(?=\n\s*(?:Thought|Action|Observation|Final\s*Answer)\s*:|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
+_PATCH_DIFF_MARKER_RE = re.compile(r"(?m)^--- a/")
 # "calculate(2 + 2)" written on the Action line instead of split across two lines.
 _INLINE_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$", re.DOTALL)
 
@@ -710,6 +712,14 @@ def _parse(text: str) -> Step:
     return step
 
 
+def _contains_patch_content(text: str) -> bool:
+    """Whether a model reply must be kept out of logs and verbose traces."""
+    action = _parse(text).action
+    return (
+        action is not None and action.casefold() == "propose_patch"
+    ) or _PATCH_DIFF_MARKER_RE.search(text) is not None
+
+
 def _is_config_precedence_request(question: str) -> bool:
     """Route explicit config resolver/precedence questions to static inspection."""
     normalized = question.casefold()
@@ -780,6 +790,7 @@ class ReActAgent:
         *,
         allowed_capabilities: Collection[str] | None = None,
         workspace: Workspace | None = None,
+        patch_staging_enabled: bool = False,
     ) -> None:
         """Build an agent.
 
@@ -791,6 +802,10 @@ class ReActAgent:
         self._print = printer
         self._before_model_request = before_model_request
         self.workspace = workspace
+        if patch_staging_enabled and workspace is None:
+            raise ValueError("patch staging requires an explicit workspace")
+        self.patch_staging_enabled = patch_staging_enabled
+        self._pending_patch: PatchProposal | None = None
         self.allowed_tools = frozenset(
             FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
         ) & FIXED_TOOL_ALLOWLIST
@@ -813,6 +828,19 @@ class ReActAgent:
         self.system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
             tools=describe_tools(), tool_names=tool_names()
         )
+        if self.patch_staging_enabled:
+            self.system_prompt += (
+                "\n\nOPTIONAL PATCH PROPOSAL\n"
+                "When the user explicitly asks you to edit a file, you may stage exactly one "
+                "unified diff by replying:\n"
+                "Thought: <short reason>\nAction: propose_patch\n"
+                'Action Input: {"path":"relative/path","diff":"--- a/relative/path\\n'
+                '+++ b/relative/path\\n@@ -1 +1 @@\\n-old\\n+new\\n"}\n'
+                "The path must name one existing workspace file. Emit the complete diff, "
+                "with JSON-escaped newlines. Do not claim it was applied. The CLI will "
+                "show it to the user and ask for approval separately. This is the only "
+                "control action outside the available tools when patch staging is enabled."
+            )
         # Long-term memory: only user questions and final answers, so the
         # scratchpad from an earlier turn never pollutes the next one.
         self.history: list[ChatCompletionMessageParam] = []
@@ -848,6 +876,14 @@ class ReActAgent:
             obs.event("agent.reset", logger=_log, level=logging.DEBUG, turns=self._turn)
             self.history.clear()
             self.last_trace.clear()
+            self._pending_patch = None
+
+    def take_patch_proposal(self) -> PatchProposal | None:
+        """Consume the one in-memory proposal staged by the last interactive turn."""
+        with self._exclusive():
+            proposal = self._pending_patch
+            self._pending_patch = None
+            return proposal
 
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -976,8 +1012,44 @@ class ReActAgent:
         )
         return self._finish(question, answer, started, steps)
 
+    def _handle_patch_action(
+        self,
+        step: Step,
+        scratchpad: list[ChatCompletionMessageParam],
+        question: str,
+        started: float,
+        iteration: int,
+    ) -> tuple[bool, str | None]:
+        """Stage a patch control action, or return it to ordinary dispatch."""
+        if step.action is None or step.action.casefold() != "propose_patch":
+            return False, None
+        if not self.patch_staging_enabled or self.workspace is None:
+            step.observation = "Error: patch proposals are disabled for this caller."
+        else:
+            try:
+                self._pending_patch = stage_patch(
+                    self.workspace, step.action_input or ""
+                )
+            except PatchProposalError:
+                step.observation = "Error: the patch proposal was refused."
+            else:
+                step.observation = "Patch proposal staged for human review."
+                return (
+                    True,
+                    self._finish(
+                        question,
+                        "A patch proposal is ready for review.",
+                        started,
+                        iteration,
+                    ),
+                )
+        scratchpad.append(_assistant(_DISCARDED_REPLY))
+        scratchpad.append(_user(step.observation or "Error: patch proposal refused."))
+        return True, None
+
     def _run_turn(self, question: str) -> str:
         self.last_trace = []
+        self._pending_patch = None
         attempts: Counter[tuple[str, str]] = Counter()
         started = time.perf_counter()
         obs.event(
@@ -1000,6 +1072,14 @@ class ReActAgent:
                 step = _parse(reply)
                 self.last_trace.append(step)
                 self._trace(iteration, step)
+
+                handled_patch, patch_answer = self._handle_patch_action(
+                    step, scratchpad, question, started, iteration
+                )
+                if handled_patch:
+                    if patch_answer is not None:
+                        return patch_answer
+                    continue
 
                 if step.final_answer is None and step.action is None:
                     # A reply that broke format is not kept verbatim. Asked for
@@ -1030,7 +1110,11 @@ class ReActAgent:
                         "agent.format.violation",
                         logger=_log,
                         level=logging.WARNING,
-                        reply=reply,
+                        reply=(
+                            "[patch-like model reply redacted]"
+                            if _contains_patch_content(reply)
+                            else reply
+                        ),
                     )
                     nudge = (
                         "Your last reply did not follow the required format. Reply with "
@@ -1308,6 +1392,11 @@ class ReActAgent:
         response = self._create_with_retries(messages, stop=stop)
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         content = (response.choices[0].message.content or "").strip()
+        logged_reply = (
+            "[patch proposal contents redacted]"
+            if _contains_patch_content(content)
+            else content
+        )
         usage = response.usage
         obs.event(
             "agent.llm.response",
@@ -1320,7 +1409,7 @@ class ReActAgent:
             finish_reason=response.choices[0].finish_reason,
             prompt_tokens=usage.prompt_tokens if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
-            reply=content,
+            reply=logged_reply,
         )
         return content
 
@@ -1485,12 +1574,29 @@ class ReActAgent:
             return
         self._print(f"\n  [step {iteration}]")
         if step.thought:
-            self._print(f"  Thought      : {step.thought}")
+            thought = (
+                "(patch proposal staged)"
+                if step.action is not None
+                and step.action.casefold() == "propose_patch"
+                else step.thought
+            )
+            self._print(f"  Thought      : {thought}")
         if step.action:
             self._print(f"  Action       : {step.action}")
-            self._print(f"  Action Input : {step.action_input or '(none)'}")
+            action_input = (
+                "(proposal contents redacted)"
+                if step.action is not None
+                and step.action.casefold() == "propose_patch"
+                else step.action_input or "(none)"
+            )
+            self._print(f"  Action Input : {action_input}")
         if not step.thought and not step.action and step.final_answer is None:
-            self._print(f"  (unparsed reply) {step.raw[:200]}")
+            unparsed = (
+                "[patch-like model reply redacted]"
+                if _contains_patch_content(step.raw)
+                else step.raw[:200]
+            )
+            self._print(f"  (unparsed reply) {unparsed}")
 
     def _trace_observation(self, observation: str) -> None:
         if self.config.verbose:

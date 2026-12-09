@@ -6,6 +6,8 @@ This page lists the implemented CLI and registered tools. API versioning and com
 
 Run `python main.py` for the interactive REPL, `python main.py --ask <QUESTION>` for one question, or `python main.py --tool <NAME> --tool-input <INPUT>` for direct tool mode. Entry points: `main.py:main`, `main.py:parse_args`, `main.py:__main__`; usage examples: `README.md:Usage`.
 
+Optional interactive patch approval is enabled only with `python main.py --approve-patches`. In this mode the model may stage one unified diff for one existing workspace file (`agent.py:ReActAgent._run_turn`, `patch_approval.py:stage_patch`). The REPL displays the full diff and SHA-256 digest, then applies it only after a separate exact `apply <digest>` confirmation (`main.py:_review_patch`). The write rechecks the target and base hash and uses an atomic replacement (`sandbox.py:Workspace.apply_approved_patch`). The default, `--ask`, direct-tool, and default library paths do not enable this flow. The low-level apply API accepts a caller-supplied approval string and cannot authenticate a human; host code that calls it directly must provide its own human approval boundary.
+
 ## Registered tools
 
 | Name | Implemented signature | Source symbol |

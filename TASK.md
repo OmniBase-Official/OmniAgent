@@ -2,25 +2,25 @@
 
 ## Goal
 
-TBD
+Implement the owner-approved optional interactive patch proposal flow, limited by contract amendment v1.
 
 ## Done
 
-The repository contains `ARCHITECTURE.md`, `PRD.md`, `TASK.md`, `API.md`, and `.github/copilot-instructions.md`.
+The owner-approved contract amendment v1 is recorded in the frozen agentic MVP contract.
 
 ## Next
 
-TBD
+Run hosted CI and request a second-reader review on this branch before merge.
 
 ## Open edge cases
 
-Product details not established by `AGENTS.md`, `README.md`, or the frozen contract remain `TBD`.
+Concurrent local process writers remain outside the approved v1 guarantee; platform-specific atomic replacement behavior still needs verification.
 
 ## Verify
 
 ```powershell
+python -c "import agent; print(agent.__file__)"
 python -m ruff check .
 python -m mypy
 python -m pytest
-python -c "import agent; print(agent.__file__)"
 ```

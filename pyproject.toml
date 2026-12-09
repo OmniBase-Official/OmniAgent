@@ -45,6 +45,7 @@ training = [
 # Flat layout: the agent is a handful of top-level modules, not a package.
 py-modules = [
     "agent",
+    "patch_approval",
     "main",
     "tools",
     "config_inspection",
@@ -67,6 +68,7 @@ python_version = "3.12"
 # training stack, which CI does not install.
 files = [
     "agent.py",
+    "patch_approval.py",
     "main.py",
     "tools.py",
     "config_inspection.py",

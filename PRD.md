@@ -7,13 +7,13 @@ OmniAgent is a local-only ReAct (Reason + Act) agent in Python 3.12. The first-u
 ## Included
 
 - A model-led loop chooses whether to answer or call a permitted tool; application code validates and dispatches tool calls and enforces a step limit.
-- Tools are read-only.
+- Registered tools are read-only. The opt-in interactive CLI can stage one diff for one existing workspace text file and apply it only after showing the full diff and receiving a separate digest-bound human confirmation.
 - The current MVP has no delegation to other agents.
 - The CLI supports an interactive REPL, one-shot questions, and direct tool mode.
 
 ## Explicitly out of scope
 
-The MVP does not run arbitrary commands, write or delete files, fetch network resources, or load plugins. It does not promise parity with ChatGPT or guarantee correct reasoning.
+The MVP does not run arbitrary commands, allow direct model writes, create or delete files, fetch network resources, or load plugins. The patch approval flow is disabled by default and unavailable in one-shot, direct-tool, and default library modes. It does not promise parity with ChatGPT or guarantee correct reasoning.
 
 ## TBD
 

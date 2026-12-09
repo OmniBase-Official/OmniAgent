@@ -11,6 +11,7 @@ import argparse
 import logging
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import observability as obs
@@ -22,6 +23,7 @@ from agent import (
     model_is_installed,
 )
 from config import DEFAULT_CONFIG_NAME, LOG_LEVELS, ConfigError, render, resolve
+from patch_approval import PatchProposal
 from sandbox import SandboxError, without_own_transcripts, workspace_scope
 from tools import FIXED_TOOL_ALLOWLIST, TOOLS, run_tool
 
@@ -101,6 +103,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Raw input for --tool; omit it for tools with optional or no arguments.",
     )
     parser.add_argument(
+        "--approve-patches",
+        action="store_true",
+        help="Allow the interactive REPL to preview and explicitly approve one-file patches.",
+    )
+    parser.add_argument(
         "--config", type=Path, help=f"Config file to read (default: ./{DEFAULT_CONFIG_NAME})."
     )
     parser.add_argument("--profile", help="Named [profile.NAME] section to apply.")
@@ -164,6 +171,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.tool_input and args.tool is None:
         parser.error("--tool-input requires --tool.")
+    if args.approve_patches and (
+        args.ask is not None or args.tool is not None or args.print_config
+    ):
+        parser.error("--approve-patches is available only in the interactive REPL.")
     return args
 
 
@@ -264,6 +275,43 @@ def direct_tool(name: str, tool_input: str) -> int:
     return 0
 
 
+def _visible_diff(diff: str) -> str:
+    """Render terminal control and formatting characters visibly in a preview."""
+    rendered: list[str] = []
+    for char in diff:
+        if char == "\n":
+            rendered.append(char)
+        elif unicodedata.category(char).startswith("C"):
+            rendered.append(f"\\u{ord(char):04x}")
+        else:
+            rendered.append(char)
+    return "".join(rendered)
+
+
+def _review_patch(agent: ReActAgent, proposal: PatchProposal) -> None:
+    """Show the complete staged diff and apply only an exact human approval."""
+    print(Style.dim(f"\nPatch proposal for {proposal.path}"))
+    print(Style.dim(f"SHA-256: {proposal.digest}"))
+    print(_visible_diff(proposal.diff), end="")
+    try:
+        approval = input(
+            Style.cyan(f"Type exactly 'apply {proposal.digest}' to apply this patch: ")
+        )
+    except (EOFError, KeyboardInterrupt):
+        print(Style.dim("\nPatch proposal discarded."))
+        return
+    workspace = agent.workspace
+    if workspace is None:
+        print(Style.dim("Patch proposal discarded.\n"))
+        return
+    try:
+        workspace.apply_approved_patch(proposal, approval.strip())
+    except SandboxError:
+        print(Style.dim("Patch proposal discarded or no longer applicable.\n"))
+        return
+    print(Style.green("Patch applied.\n"))
+
+
 def repl(agent: ReActAgent) -> int:
     print(Style.dim(HELP_TEXT))
     while True:
@@ -305,6 +353,9 @@ def repl(agent: ReActAgent) -> int:
             continue
 
         answer(agent, user_input)
+        proposal = agent.take_patch_proposal()
+        if proposal is not None:
+            _review_patch(agent, proposal)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -361,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
             config=settings.agent_config(),
             printer=lambda text: print(Style.dim(text)),
             workspace=workspace,
+            patch_staging_enabled=args.approve_patches,
         )
         if not preflight(agent):
             return 1

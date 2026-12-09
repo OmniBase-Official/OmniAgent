@@ -40,18 +40,23 @@ Workspace selection is scoped per execution context for agent isolation.
 per-agent workspaces are preferred for new callers. Context variables do not
 automatically cross arbitrary thread handoffs; bind the scope in the worker.
 Filesystem reads are not atomic against concurrent untrusted writers; TOCTOU
-attacks by such writers are outside this threat model. Nothing here writes,
-renames or deletes -- these tools are read-only by construction.
+attacks by such writers are outside this threat model. Ordinary tools are
+read-only. The opt-in interactive patch flow can atomically replace one
+revalidated existing file after explicit human approval.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from typing import Protocol
 
 #: Largest file the tools will open, in bytes.
 MAX_FILE_BYTES = 100_000
@@ -103,6 +108,25 @@ class SandboxError(ValueError):
     """Raised when a path is outside the workspace or otherwise refused."""
 
 
+class ApprovedPatch(Protocol):
+    """The staged patch fields needed by Workspace's guarded replacement API."""
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def resolved_path(self) -> Path: ...
+
+    @property
+    def digest(self) -> str: ...
+
+    @property
+    def base_sha256(self) -> str: ...
+
+    @property
+    def replacement(self) -> bytes: ...
+
+
 def _line_snippet(raw: bytes, *, from_end: bool) -> str:
     """Decode at most the configured number of characters from one line."""
     limit = MAX_DESCRIBE_SNIPPET_CHARS - 1
@@ -116,7 +140,7 @@ def _line_snippet(raw: bytes, *, from_end: bool) -> str:
 
 @dataclass(frozen=True)
 class Workspace:
-    """A directory the file tools may read inside, and nothing beyond it."""
+    """A workspace for bounded reads and explicitly approved patch replacement."""
 
     root: Path
     max_file_bytes: int = MAX_FILE_BYTES
@@ -232,6 +256,103 @@ class Workspace:
         except ValueError:  # pragma: no cover - _inside already ruled this out
             return True
         return any(part.startswith(".") for part in relative.parts)
+
+    def _patch_target(self, candidate: str) -> Path:
+        """Resolve an existing relative patch target without following links."""
+        raw = (candidate or "").strip()
+        windows = PureWindowsPath(raw)
+        relative = Path(raw)
+        if (
+            not raw
+            or raw != candidate
+            or raw != relative.as_posix()
+            or raw != raw.strip("\"'")
+            or "\0" in raw
+            or ":" in raw
+            or relative.is_absolute()
+            or windows.is_absolute()
+            or windows.drive
+            or raw.startswith(("\\\\", "//"))
+            or any(part == ".." for part in raw.replace("\\", "/").split("/"))
+            or any(not char.isprintable() for char in raw)
+        ):
+            raise SandboxError("patch path must be a relative workspace path")
+
+        current = self.root
+        for part in relative.parts:
+            if part in {"", "."}:
+                continue
+            current = current / part
+            is_junction = getattr(current, "is_junction", None)
+            if current.is_symlink() or (callable(is_junction) and is_junction()):
+                raise SandboxError("patch paths cannot contain links")
+
+        path = self.resolve(raw)
+        if path.is_dir() or not path.is_file():
+            raise SandboxError("patch target must be an existing regular file")
+        try:
+            metadata = path.lstat()
+        except OSError:
+            raise SandboxError("patch target could not be inspected") from None
+        if not stat.S_ISREG(metadata.st_mode):
+            raise SandboxError("patch target must be a regular file")
+        return path
+
+    def read_patch_target(self, candidate: str) -> tuple[Path, bytes]:
+        """Read bounded UTF-8 bytes for a patch proposal."""
+        path = self._patch_target(candidate)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            raise SandboxError("patch target could not be inspected") from None
+        if size > self.max_file_bytes:
+            raise SandboxError("patch target exceeds the workspace file-size limit")
+        try:
+            content = path.read_bytes()
+        except OSError:
+            raise SandboxError("patch target could not be read") from None
+        if len(content) > self.max_file_bytes or b"\0" in content:
+            raise SandboxError("patch target must be bounded UTF-8 text")
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise SandboxError("patch target must be bounded UTF-8 text") from None
+        return path, content
+
+    def apply_approved_patch(self, proposal: ApprovedPatch, approval: str) -> None:
+        """Replace a patch target only with its exact displayed approval command."""
+        if approval != f"apply {proposal.digest}":
+            raise SandboxError("patch approval did not match the preview digest")
+        path = self._patch_target(proposal.path)
+        content = proposal.replacement
+        if (
+            path != proposal.resolved_path
+            or len(content) > self.max_file_bytes
+            or b"\0" in content
+        ):
+            raise SandboxError("patch target changed or patch content is not admissible")
+
+        _verified_path, current = self.read_patch_target(proposal.path)
+        if hashlib.sha256(current).hexdigest() != proposal.base_sha256:
+            raise SandboxError("patch target changed after the preview")
+        try:
+            mode = stat.S_IMODE(path.lstat().st_mode)
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=".omniagent-patch-", dir=path.parent
+            )
+            temporary = Path(temporary_name)
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                temporary.chmod(mode)
+                temporary.replace(path)
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+        except OSError:
+            raise SandboxError("patch could not be applied atomically") from None
 
     # -- reading ----------------------------------------------------------- #
 

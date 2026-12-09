@@ -57,6 +57,9 @@ class _StubAgent:
     def run(self, question: str) -> str:  # noqa: ARG002
         return self._result
 
+    def take_patch_proposal(self) -> None:
+        return None
+
 
 def stub(result: str) -> ReActAgent:
     return cast("ReActAgent", _StubAgent(result))
