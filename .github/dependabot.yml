@@ -18,3 +18,7 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # openai 3 depends on httpx2; agent.py builds its loopback-only transport on httpx.
+      - dependency-name: openai
+        update-types: ["version-update:semver-major"]
