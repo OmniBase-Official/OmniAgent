@@ -1007,3 +1007,17 @@ The owner relayed that Codex answered the review message of C-CDX-02. Two new br
 
 # HOLD at the day ceiling, 2026-12-10 local (2026-12-09 21:36 UTC, PM 04)
 **Meter (tool):** weekly **71%**, day 5 ceiling **70%** (day 6 starts 2026-12-10 03:00 UTC = 10:00 Thailand, ceiling 84%); 5-hour 12%. Usage rose from 39% since the day close outside this chat's work (cause UNVERIFIED). **Owner asked:** update the work and list the CI/CD items to fix. **State (MEASURED):** integration `48c8481` on both remotes, main checkout `48c8481` clean, `main` origin `5e7941b` / organization `7e28299`, no lock. **New since the close, NOT reviewed:** `codex/patch-approval-v1-20261209` @ `ecfd6d9` on both remotes. **Waiting:** the owner says "continue now" (covers that task only) or waits for day 6.
+
+# CI/CD fix list, 2026-12-10 local (2026-12-09 about 21:45 UTC, PM 04; owner: "Continue now", over the day-5 ceiling for this task only)
+**MEASURED with `gh api` / `git` on both repositories; nothing changed.** Open alerts 0/0/0 on both; no failed run on integration since 2026-11-27.
+1. **[Medium] Ruleset "Protect integration" has no required status check** (rules: deletion, non_fast_forward only) on both repositories: an untested or red commit can be fast-forwarded. Fix: require `ruff / mypy / pytest` and `Windows / pytest`. Caveat: the organization has no check on feature-branch SHAs, so its push would be refused unless CI is dispatched there too.
+2. **[Low] organization allows GitHub Actions to approve pull requests** (`can_approve_pull_request_reviews=true`), which weakens the 1-approval rule on `main`. Turn off (`mntoyg` is already off).
+3. **[Low] Actions policy `allowed_actions=all`, SHA pinning not required** (both).
+4. **[Low] No `.github/dependabot.yml`** (action pins and Python dependencies get no update PRs) and **no `CODEOWNERS`**.
+5. **[Low] Old `main` lines:** `origin/main` CI red (2 mypy errors), unprotected, unpinned `checkout@v4`, `setup-python@v5`, `waka-readme@master`; `organization/main` still carries `waka-readme.yml` (disabled, 2 unpinned `checkout@v4`). Neither workflow runs today (origin: not on the default branch; organization: disabled). Fix: delete the file (organization via PR).
+6. **[Low] organization `Security gates` workflow is active** and failed 8 times on the old PR #10 branch (last 2026-11-28). Disable, or decide PR #10.
+7. **[Low] SonarCloud app on `mntoyg`** reports `cancelled` on `48c8481` (failed on old PR #5); cause not read. Keep and configure, or remove.
+8. **[Low] organization integration gets no CodeQL** (default branch is `main`).
+9. **[Low] organization "Protect main" requires only the Linux job**, not Windows.
+10. **Gaps, optional:** no dependency audit, no wheel build and install check, no lock file (pip and setuptools float), Python 3.12 only; `AGENTS.md` section 10 still says hosted CI runs only for `main`.
+**Not a CI item but urgent:** `codex/patch-approval-v1-20261209` @ `ecfd6d9` (1 commit on `48c8481`, 12 files +852/-19) adds `patch_approval.py` (240 lines), changes `sandbox.py`, `agent.py`, `main.py` **and the frozen contract**. NOT reviewed. By its name and files it adds a write path, which the contract forbids without an owner-approved amendment; whether the owner approved it is UNKNOWN to the PM. Only an organization CI run exists for it (success). Do not merge before review.
