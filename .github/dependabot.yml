@@ -1,0 +1,20 @@
+# Monthly, grouped update pull requests, so a solo maintainer gets few of them.
+# Action pins are commit SHAs; Dependabot updates the SHA and its version comment.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      python:
+        patterns: ["*"]
