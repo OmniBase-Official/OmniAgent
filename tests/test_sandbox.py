@@ -19,6 +19,7 @@ from typing import BinaryIO
 import pytest
 
 import sandbox
+import tools
 from sandbox import (
     SandboxError,
     Workspace,
@@ -150,9 +151,10 @@ def test_open_regular_file_rejects_a_second_hard_link(tmp_path: Path) -> None:
     except (NotImplementedError, OSError):
         pytest.skip("hard links are unavailable in this environment")
 
-    with pytest.raises(SandboxError, match="that file is not readable by the agent"):
-        with sandbox.open_regular_file(target):
-            pytest.fail("a file with a second hard link was opened")
+    with pytest.raises(
+        SandboxError, match="that file is not readable by the agent"
+    ), sandbox.open_regular_file(target):
+        pytest.fail("a file with a second hard link was opened")
 
 
 @pytest.mark.parametrize("operation", ["read_text", "read_text_range", "search_text"])
@@ -183,19 +185,20 @@ def test_readers_bound_bytes_when_a_file_grows_after_the_size_check(
             yield GrowingHandle(handle), size
 
     if operation == "search_text":
-        import tools
-
         monkeypatch.setattr(tools, "open_regular_file", grow_after_fstat)
         with sandbox.workspace_scope(workspace):
             result = tools.search_text("needle", "growing.txt")
         assert "(0 files searched)" in result
     else:
         monkeypatch.setattr(sandbox, "open_regular_file", grow_after_fstat)
-        with pytest.raises(SandboxError) as caught:
+
+        def read_file() -> str:
             if operation == "read_text":
-                workspace.read_text("growing.txt")
-            else:
-                workspace.read_text_range("growing.txt", 1, 1)
+                return workspace.read_text("growing.txt")
+            return workspace.read_text_range("growing.txt", 1, 1)
+
+        with pytest.raises(SandboxError) as caught:
+            read_file()
         assert str(caught.value) == "growing.txt is 9 bytes, over the 8-byte limit"
 
     assert requested_sizes == [workspace.max_file_bytes + 1]
