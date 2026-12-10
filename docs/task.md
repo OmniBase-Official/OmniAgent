@@ -1080,3 +1080,5 @@ The owner relayed that Codex answered the review message of C-CDX-02. Two new br
 - **Owner ruling 131 (2026-12-10 local, PM chat): "Accept, skip it"** (uncounted request shapes of C-CDX-07 are an accepted limit; the contract paragraph already says the record is not complete). Item 2 closed. Next: item 3, old pull requests.
 
 - **Owner ruling 132 (2026-12-10 local, PM chat): "Yes, close all".** **Done (MEASURED):** closed organization #1, #5, #10, #11, #12, #18 and `mntoyg` #1, each with a reason; branches kept; reopenable. **Optional work carried over from them (nothing scheduled):** a CI secret scan and a wheel build/install check (from #10); a bound on turn numbers in export (from #5, `MAX_TURN_NUMBER`, not found on integration); a hosted Linux test of the device-node / FIFO swap (from origin #1). Item 3 closed. Next: item 4, decisions E and F.
+
+- **Owner ruling 133 (2026-12-10 local, PM chat): "Keep as is"** (decision E of brief 60: the five training modules stay in `py-modules`). Decision F was already done (rulings 101 and 102). Item 4 closed. Next: item 5, old `.scratch` folders.
