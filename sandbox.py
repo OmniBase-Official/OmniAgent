@@ -47,11 +47,13 @@ renames or deletes -- these tools are read-only by construction.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 #: Largest file the tools will open, in bytes.
 MAX_FILE_BYTES = 100_000
@@ -101,6 +103,31 @@ class FileFacts:
 
 class SandboxError(ValueError):
     """Raised when a path is outside the workspace or otherwise refused."""
+
+
+@contextmanager
+def open_regular_file(path: Path) -> Iterator[tuple[BinaryIO, int]]:
+    """Open one regular, singly linked file descriptor and yield its size."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        raise SandboxError("that file is not readable by the agent") from None
+
+    try:
+        try:
+            facts = os.fstat(descriptor)
+        except OSError:
+            raise SandboxError("that file is not readable by the agent") from None
+        if not stat.S_ISREG(facts.st_mode) or facts.st_nlink != 1:
+            raise SandboxError("that file is not readable by the agent")
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            yield handle, facts.st_size
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
 
 
 def _line_snippet(raw: bytes, *, from_end: bool) -> str:
@@ -243,14 +270,13 @@ class Workspace:
         if not path.is_file():
             raise SandboxError(f"no such file: {self.display(path)}")
 
-        size = path.stat().st_size
-        if size > self.max_file_bytes:
-            raise SandboxError(
-                f"{self.display(path)} is {size} bytes, over the "
-                f"{self.max_file_bytes}-byte limit"
-            )
-
-        blob = path.read_bytes()
+        with open_regular_file(path) as (handle, size):
+            if size > self.max_file_bytes:
+                raise SandboxError(
+                    f"{self.display(path)} is {size} bytes, over the "
+                    f"{self.max_file_bytes}-byte limit"
+                )
+            blob = handle.read()
         if b"\0" in blob[:_BINARY_SNIFF_BYTES]:
             raise SandboxError(f"{self.display(path)} looks like a binary file")
 
@@ -279,14 +305,13 @@ class Workspace:
         if not path.is_file():
             raise SandboxError(f"no such file: {self.display(path)}")
 
-        size = path.stat().st_size
-        if size > self.max_file_bytes:
-            raise SandboxError(
-                f"{self.display(path)} is {size} bytes, over the "
-                f"{self.max_file_bytes}-byte limit"
-            )
-
-        blob = path.read_bytes()
+        with open_regular_file(path) as (handle, size):
+            if size > self.max_file_bytes:
+                raise SandboxError(
+                    f"{self.display(path)} is {size} bytes, over the "
+                    f"{self.max_file_bytes}-byte limit"
+                )
+            blob = handle.read()
         if b"\0" in blob[:_BINARY_SNIFF_BYTES]:
             raise SandboxError(f"{self.display(path)} looks like a binary file")
 
@@ -327,16 +352,15 @@ class Workspace:
         if not path.is_file():
             raise SandboxError(f"no such file: {self.display(path)}")
 
-        size = path.stat().st_size
-        if size > MAX_DESCRIBE_BYTES:
-            raise SandboxError(
-                f"{self.display(path)} is {size} bytes, over the "
-                f"{MAX_DESCRIBE_BYTES}-byte describe limit"
-            )
-        lines = 0
-        first = last = ""
-        binary = False
-        with path.open("rb") as handle:
+        with open_regular_file(path) as (handle, size):
+            if size > MAX_DESCRIBE_BYTES:
+                raise SandboxError(
+                    f"{self.display(path)} is {size} bytes, over the "
+                    f"{MAX_DESCRIBE_BYTES}-byte describe limit"
+                )
+            lines = 0
+            first = last = ""
+            binary = False
             head = handle.read(_BINARY_SNIFF_BYTES)
             binary = b"\0" in head
             handle.seek(0)

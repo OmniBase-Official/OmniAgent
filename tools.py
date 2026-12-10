@@ -37,6 +37,7 @@ from sandbox import (
     SandboxError,
     Workspace,
     get_workspace,
+    open_regular_file,
 )
 
 _log = obs.get_logger("tools")
@@ -747,13 +748,13 @@ def search_text(  # noqa: PLR0912 - a guard per thing that can go wrong in a wal
                 resolved = workspace.resolve(workspace.display(candidate))
             except SandboxError:
                 continue  # hidden, denied, or escaping: skip quietly
-            if resolved.stat().st_size > workspace.max_file_bytes:
-                continue
-
-            scanned += 1
             try:
-                blob = resolved.read_bytes()
-            except OSError:
+                with open_regular_file(resolved) as (handle, size):
+                    if size > workspace.max_file_bytes:
+                        continue
+                    scanned += 1
+                    blob = handle.read()
+            except (OSError, SandboxError):
                 continue
             if b"\0" in blob[:_BINARY_SNIFF_BYTES]:
                 continue

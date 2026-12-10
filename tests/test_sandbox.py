@@ -68,13 +68,27 @@ try:
 
         set_workspace(workspace)
         result = tools.search_text("needle", "victim.txt")
-        if not result.startswith(("Error:", "No match")):
-            print("returned")
+        if "(0 files searched)" not in result:
+            print(
+                "search shape: "
+                f"no_match={result.startswith('No match')} "
+                f"zero_files={'(0 files searched)' in result} "
+                f"swapped={swapped} check_count={check_count}"
+            )
             raise SystemExit(5)
     else:
         raise SystemExit(6)
-except SandboxError:
-    pass
+except SandboxError as exc:
+    if operation == "search_text" or str(exc) != "that file is not readable by the agent":
+        print("reader refused for a different reason")
+        raise SystemExit(8) from None
+except Exception:
+    print("reader failed outside a sandbox refusal")
+    raise SystemExit(10) from None
+else:
+    if operation != "search_text":
+        print("reader accepted the swapped file")
+        raise SystemExit(9)
 
 if not swapped:
     raise SystemExit(7)

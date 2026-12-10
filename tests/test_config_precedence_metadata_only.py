@@ -120,7 +120,7 @@ def test_m2_source_outside_the_layer_rows_does_not_reach_the_report(
 
 
 def _record_opens(monkeypatch: pytest.MonkeyPatch, root: Path) -> list[Path]:
-    """Record every path under ``root`` opened through ``Path`` or ``open``."""
+    """Record every path under ``root`` opened through Python's file APIs."""
     opened: list[Path] = []
     resolved_root = root.resolve()
 
@@ -149,6 +149,14 @@ def _record_opens(monkeypatch: pytest.MonkeyPatch, root: Path) -> list[Path]:
         return real_open(file, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", spy_open)
+
+    real_os_open = os.open
+
+    def spy_os_open(file: Any, *args: Any, **kwargs: Any) -> int:
+        note(file)
+        return real_os_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy_os_open)
     return opened
 
 
