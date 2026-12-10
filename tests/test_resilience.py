@@ -211,7 +211,17 @@ def test_a_repeated_failing_action_gets_an_intervention(log_file: Path) -> None:
 
     rut = events_named(log_file, "agent.loop.repeated_action")
     assert len(rut) == 1
-    assert set(rut[0]) <= {"record_type", "event", "runtime_version"}
+    assert set(rut[0]) <= {
+        "record_type",
+        "event",
+        "runtime_version",
+        "status",
+        "step_count",
+        "tool_name",
+    }
+    assert rut[0]["tool_name"] == "calculate"
+    assert rut[0]["status"] == "repeated_action"
+    assert rut[0]["step_count"] == 2
 
     sent = [str(m["content"]) for m in fake.calls[2]["messages"]]
     assert any("Do not send it again" in message for message in sent)
@@ -256,7 +266,17 @@ def test_a_third_identical_succeeding_action_is_a_rut(log_file: Path) -> None:
 
     rut = events_named(log_file, "agent.loop.repeated_action")
     assert len(rut) == 1
-    assert set(rut[0]) <= {"record_type", "event", "runtime_version"}
+    assert set(rut[0]) <= {
+        "record_type",
+        "event",
+        "runtime_version",
+        "status",
+        "step_count",
+        "tool_name",
+    }
+    assert rut[0]["tool_name"] == "calculate"
+    assert rut[0]["status"] == "repeated_action"
+    assert rut[0]["step_count"] == 3
 
     sent = [str(m["content"]) for m in fake.calls[3]["messages"]]
     assert any("succeeded every time" in message for message in sent)
@@ -269,7 +289,17 @@ def test_a_failing_action_still_intervenes_one_attempt_sooner(log_file: Path) ->
 
     rut = events_named(log_file, "agent.loop.repeated_action")
     assert len(rut) == 1
-    assert set(rut[0]) <= {"record_type", "event", "runtime_version"}
+    assert set(rut[0]) <= {
+        "record_type",
+        "event",
+        "runtime_version",
+        "status",
+        "step_count",
+        "tool_name",
+    }
+    assert rut[0]["tool_name"] == "calculate"
+    assert rut[0]["status"] == "repeated_action"
+    assert rut[0]["step_count"] == 2
 
 
 def test_the_rut_counter_resets_between_turns(log_file: Path) -> None:

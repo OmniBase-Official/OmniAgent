@@ -1141,10 +1141,9 @@ class ReActAgent:
             "agent.loop.repeated_action",
             logger=_log,
             level=logging.WARNING,
-            tool=signature[0],
-            tool_input=signature[1],
-            attempts=count,
-            failing=failed,
+            status="repeated_action",
+            step_count=len(self.last_trace),
+            tool_name=signature[0],
         )
         if failed:
             return (
@@ -1167,9 +1166,9 @@ class ReActAgent:
         obs.event(
             "agent.tool.call",
             logger=_log,
-            tool=tool_name,
-            tool_input=step.action_input or "",
-            thought=step.thought,
+            status="requested",
+            step_count=len(self.last_trace),
+            tool_name=tool_name,
         )
 
         started = time.perf_counter()
@@ -1189,11 +1188,10 @@ class ReActAgent:
             "agent.tool.result",
             logger=_log,
             level=logging.WARNING if failed else logging.INFO,
-            tool=tool_name,
-            ok=not failed,
-            observation=observation,
-            duration_ms=duration_ms,
+            status=("rejected" if not permitted else "failed" if failed else "completed"),
+            tool_name=tool_name,
             step_count=len(self.last_trace),
+            duration_ms=duration_ms,
         )
         if trace_observation:
             self._trace_observation(observation)
