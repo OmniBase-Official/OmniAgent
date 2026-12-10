@@ -192,7 +192,10 @@ def read_env_file(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     try:
-        return parse_env_file(path.read_text(encoding="utf-8"))
+        content = _read_config_bytes(path)
+        return parse_env_file(content.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError(f"{_display_path(path)} is not valid UTF-8") from None
     except OSError as exc:
         raise ConfigError(f"could not read {path}: {exc}") from exc
 
@@ -206,6 +209,8 @@ def read_config_file(path: Path) -> dict[str, Any]:
         raise ConfigError(f"no such config file: {path}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
+    except UnicodeDecodeError:
+        raise ConfigError(f"{_display_path(path)} is not valid UTF-8") from None
     except RecursionError as exc:
         raise ConfigError(f"{path} cannot be read: nesting is too deep") from exc
     except OSError as exc:

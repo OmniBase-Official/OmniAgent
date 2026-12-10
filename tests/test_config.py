@@ -23,6 +23,7 @@ from config import (
     Settings,
     parse_env_file,
     read_config_file,
+    read_env_file,
     render,
     resolve,
 )
@@ -167,6 +168,91 @@ def test_dotenv_loading_can_be_turned_off(tmp_path: Path) -> None:
     settings, _ = settings_at(tmp_path, use_env_file=False)
 
     assert settings.model != "from-dotenv"
+
+
+def test_read_env_file_keeps_missing_and_directory_behavior(tmp_path: Path) -> None:
+    assert read_env_file(tmp_path / "missing.env") == {}
+
+    directory = tmp_path / "dotenv-directory"
+    directory.mkdir()
+    assert read_env_file(directory) == {}
+
+
+def test_env_file_is_bounded_and_accepts_the_exact_limit(tmp_path: Path) -> None:
+    path = tmp_path / ".env"
+    prefix = b"KEY=value"
+    path.write_bytes(prefix + b" " * (MAX_CONFIG_BYTES - len(prefix)))
+
+    assert read_env_file(path) == {"KEY": "value"}
+
+    canary = b"Z"
+    path.write_bytes(path.read_bytes() + canary)
+    with pytest.raises(ConfigError) as caught:
+        read_env_file(path)
+
+    message = str(caught.value)
+    assert f"{MAX_CONFIG_BYTES}-byte config limit" in message
+    assert str(path) in message
+    assert canary.decode("ascii") not in message
+
+
+def test_env_file_checks_the_open_descriptor_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / ".env"
+    path.write_text("KEY=value\n", encoding="utf-8")
+    monkeypatch.setattr("config.stat.S_ISREG", lambda _mode: False)
+
+    with pytest.raises(ConfigError, match="not a regular file"):
+        read_env_file(path)
+
+
+def test_env_reader_preserves_bom_and_cr_line_endings(tmp_path: Path) -> None:
+    path = tmp_path / ".env"
+    path.write_bytes(
+        b"\xef\xbb\xbfFIRST=one\rSECOND=two\r\nTHIRD=three\r\n"
+    )
+
+    assert read_env_file(path) == {
+        "\ufeffFIRST": "one",
+        "SECOND": "two",
+        "THIRD": "three",
+    }
+
+
+@pytest.mark.parametrize("reader_name", ["env", "config"])
+def test_config_readers_refuse_invalid_utf8_without_echoing_bytes(
+    tmp_path: Path, reader_name: str
+) -> None:
+    path = tmp_path / (".env" if reader_name == "env" else "bad.toml")
+    canary = b"UTF8_CONTENT_CANARY"
+    path.write_bytes(canary + b"\xff")
+    reader = read_env_file if reader_name == "env" else read_config_file
+
+    with pytest.raises(ConfigError) as caught:
+        reader(path)
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "is not valid UTF-8" in message
+    assert "UTF8_CONTENT_CANARY" not in message
+    assert "\xff" not in message
+    assert "can't decode" not in message
+    assert caught.value.__suppress_context__
+
+
+def test_print_config_reports_invalid_utf8_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "bad.toml"
+    path.write_bytes(b"PRINT_CONFIG_CANARY\xff")
+
+    assert cli_main(["--config", str(path), "--print-config"]) == 2
+
+    output = capsys.readouterr()
+    assert "is not valid UTF-8" in output.out
+    assert "Traceback" not in output.out + output.err
+    assert "PRINT_CONFIG_CANARY" not in output.out + output.err
 
 
 @pytest.mark.parametrize(
