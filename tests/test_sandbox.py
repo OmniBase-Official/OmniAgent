@@ -9,6 +9,7 @@ like a credential is reachable even inside it.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,6 +24,105 @@ from sandbox import (
     set_workspace,
     without_own_transcripts,
 )
+
+FIFO_SWAP_PROBE = r"""
+import os
+import sys
+from pathlib import Path
+
+repository = Path(sys.argv[1])
+sys.path.insert(0, str(repository))
+from sandbox import SandboxError, Workspace, set_workspace
+
+operation = sys.argv[2]
+root = Path(sys.argv[3])
+target_check = int(sys.argv[4])
+victim = root / "victim.txt"
+original_is_file = Path.is_file
+check_count = 0
+swapped = False
+
+def swap_after_check(path):
+    global check_count, swapped
+    result = original_is_file(path)
+    if path == victim and result:
+        check_count += 1
+        if check_count == target_check:
+            path.unlink()
+            os.mkfifo(path)
+            swapped = True
+    return result
+
+Path.is_file = swap_after_check
+workspace = Workspace.at(root)
+
+try:
+    if operation == "read_text":
+        workspace.read_text("victim.txt")
+    elif operation == "read_text_range":
+        workspace.read_text_range("victim.txt", 1, 1)
+    elif operation == "describe":
+        workspace.describe("victim.txt")
+    elif operation == "search_text":
+        import tools
+
+        set_workspace(workspace)
+        result = tools.search_text("needle", "victim.txt")
+        if not result.startswith(("Error:", "No match")):
+            print("returned")
+            raise SystemExit(5)
+    else:
+        raise SystemExit(6)
+except SandboxError:
+    pass
+
+if not swapped:
+    raise SystemExit(7)
+print("refused")
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires os.mkfifo (POSIX FIFO support)")
+@pytest.mark.parametrize(
+    ("operation", "target_check"),
+    [
+        ("read_text", 2),
+        ("read_text_range", 2),
+        ("describe", 2),
+        ("search_text", 3),
+    ],
+)
+def test_each_file_reader_rejects_a_fifo_swapped_after_its_type_check(
+    tmp_path: Path, operation: str, target_check: int
+) -> None:
+    repository = Path(__file__).resolve().parents[1]
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "victim.txt").write_text("fixture\n", encoding="utf-8")
+    probe = tmp_path / "fifo_swap_probe.py"
+    probe.write_text(FIFO_SWAP_PROBE, encoding="utf-8")
+
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed test probe in tmp_path
+            [
+                sys.executable,
+                str(probe),
+                str(repository),
+                operation,
+                str(root),
+                str(target_check),
+            ],
+            cwd=repository,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{operation} blocked after a regular file was swapped for a FIFO")
+
+    assert completed.returncode == 0
+    assert completed.stdout.strip() == "refused"
 
 
 @pytest.fixture
