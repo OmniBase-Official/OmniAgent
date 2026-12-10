@@ -1,6 +1,6 @@
 # OmniAgent
 
-A local-only **ReAct (Reason + Act)** agent, written from scratch in ~600 lines of Python.
+A local-only **ReAct (Reason + Act)** agent written in Python.
 
 No LangChain. No LlamaIndex. No cloud API. The agent talks to a model running on
 your own machine through [Ollama](https://ollama.com), using the `openai` client
@@ -20,7 +20,7 @@ keeps the loop in plain sight so you can read it, break it, and change it:
 | [`tools.py`](tools.py) | Tool implementations, their pydantic argument schemas, and the registry the prompt is generated from. |
 | [`sandbox.py`](sandbox.py) | The filesystem boundary the file tools work inside, and its threat model. |
 | [`config.py`](config.py) | One settings model, and the documented precedence that fills it. |
-| [`observability.py`](observability.py) | In-memory and optional console diagnostics with credential redaction and truncation. |
+| [`observability.py`](observability.py) | Writes sanitized operational telemetry with a closed field schema; trajectory data is never accepted. |
 | [`export_dataset.py`](export_dataset.py) | Replays run logs into a chat-format SFT dataset. |
 | [`validate_dataset.py`](validate_dataset.py) | Refuses a malformed dataset, or one containing a credential, before training. |
 | [`notebooks/`](notebooks) | The local LoRA fine-tune, merge, GGUF export and Ollama registration. |
@@ -83,9 +83,10 @@ the context window stays clean across a long session.
 |---|---|
 | `calculate(expression: str)` | Evaluates arithmetic: `+ - * / // % **`, parentheses, `pi`/`e`/`tau`, and `sqrt`, `log`, `log10`, `exp`, `sin`, `cos`, `tan`, `floor`, `ceil`, `round`, `abs`, `min`, `max`, `factorial`. |
 | `get_current_time()` | Current local date/time plus the UTC equivalent and the day of the week. |
-| `read_file(path: str)` | Returns a workspace file's text, numbered by line. |
-| `list_directory(path: str)` | Lists a workspace directory, folders first, with file sizes. |
-| `search_text(query: str, path: str)` | Finds a literal substring under a path and reports `file:line` matches. |
+| `read_file(path: str, start_line: int \| None, end_line: int \| None)` | Returns workspace text with line numbers; optional line bounds return at most 100 lines. |
+| `list_directory(path: str)` | Lists workspace entries, folders first, with file sizes; defaults to the workspace root. |
+| `search_text(query: str, path: str)` | Finds a literal substring under a path and reports `file:line` matches; defaults to the workspace root. |
+| `file_info(path: str)` | Reports bytes, line count, and first/last lines without returning the file contents. |
 | `inspect_config_precedence(path: str)` | Statically reports config layer order, conditional guards, and the merge overwrite loop from Python source. |
 
 `calculate` does **not** use `eval()`. The expression is parsed into an AST and
@@ -212,7 +213,14 @@ into the dataset.
 
 ## Setup
 
-### 1. Install and start Ollama
+### 1. Get the source
+
+```bash
+git clone https://github.com/OmniBase-Official/OmniAgent.git
+cd OmniAgent
+```
+
+### 2. Install and start Ollama
 
 Download from [ollama.com/download](https://ollama.com/download), then:
 
@@ -227,21 +235,15 @@ in a terminal works too. Verify it is listening:
 curl http://127.0.0.1:11434/api/tags
 ```
 
-### 2. Pull a model
+### 3. Pull the default model
 
 ```bash
-ollama pull qwen2.5:7b
+ollama pull qwen2.5-coder:7b
 ```
 
-`qwen2.5:7b` is the default and follows the ReAct format reliably. Any
-instruction-tuned model of 7B or larger works — `qwen2.5-coder:7b`,
-`llama3.1:8b`, `mistral:7b`, `gemma2:9b`. See which ones you already have with
-`ollama list`.
+The default is `qwen2.5-coder:7b`. Other models are not tested.
 
-> Avoid pure reasoning models (e.g. `deepseek-r1`) here — they emit their own
-> `<think>` blocks, which fight the Thought/Action/Observation format.
-
-### 3. Install the Python dependencies
+### 4. Install the Python dependencies
 
 ```bash
 python -m venv .venv
@@ -312,7 +314,7 @@ python main.py --model qwen2.5-coder:7b --quiet
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--model` | `qwen2.5:7b` | Ollama model tag (env: `OMNIAGENT_MODEL`). |
+| `--model` | `qwen2.5-coder:7b` | Ollama model tag (env: `OMNIAGENT_MODEL`). |
 | `--base-url` | `http://127.0.0.1:11434/v1` | OpenAI-compatible loopback IP endpoint (env: `OMNIAGENT_BASE_URL`). Hostnames are refused. |
 | `--max-steps` | `8` | Maximum ReAct iterations per question. |
 | `--temperature` | `0.1` | Sampling temperature. Low values keep the format stable. |
@@ -358,19 +360,21 @@ at one with `--config`:
 model = "qwen2.5-coder:7b"
 log_level = "INFO"
 
-[profile.demo]
+[profile.personal]
 max_steps = 8
 temperature = 0.0
 ```
 
 ```bash
-python main.py --profile demo --ask "What is 23% of 1800?"
+python main.py --profile personal --ask "What is 23% of 1800?"
 ```
 
-Stuck on why a setting is what it is? Ask:
+The shipped `[profile.demo]` is for the maintainers' evaluation. To try a named
+profile, write your own section as in the example above. Stuck on why a setting
+is what it is? Ask:
 
 ```bash
-python main.py --profile demo --print-config
+python main.py --profile personal --print-config
 ```
 
 ```
@@ -476,7 +480,20 @@ preview its question bank.
 
 ---
 
+## Known limitations
+
+- Text inside a workspace file can steer the model, including making it try to read other files.
+  Hidden files and paths outside the workspace are refused, but other readable files inside the
+  workspace can be read and shown; point `--workspace` at a folder you trust.
+- A local model can misread a correct tool result or describe a refusal incorrectly. Check what matters with `--verbose` or `--tool`.
+- Maintainers have tried OmniAgent only on Windows with `qwen2.5-coder:7b`. On a 4 GB laptop
+  GPU, a question took roughly 10 to 30 seconds.
+
+---
+
 ## Dataset export
+
+This workflow is for maintainers and is not needed to use the agent.
 
 `export_dataset.py` can transform an explicitly supplied compatible run-log
 file into a dataset, but OmniAgent does not create persistent run logs. Dataset
@@ -541,6 +558,8 @@ event's fields changes the dataset.
 ---
 
 ## Fine-tuning on your own runs
+
+This workflow is for maintainers and is not needed to use the agent.
 
 The loop uses the Thought/Action/Observation format. Fine-tuning workflows that
 depend on persistent OmniAgent run logs are currently disabled by the privacy
@@ -635,36 +654,10 @@ running it:
 python scripts/smoke_train.py
 ```
 
-### What a real run produced
+### Model distribution
 
-On an RTX 3050 Laptop (4 GB), 15.8 minutes end to end: 47 examples from real
-runs, 3 epochs of QLoRA, final loss 1.0036, a 3.1 GB GGUF, registered as
-`omniagent`.
-
-Measured against stock `qwen2.5-coder:7b` on eight questions absent from the
-collection bank — checked programmatically, so this is held out rather than a
-re-run of the training data:
-
-| | correct | used a tool | total time |
-|---|---|---|---|
-| `omniagent` (1.5B, fine-tuned) | 5/5 checkable | 7/8 | **55s** |
-| `qwen2.5-coder:7b` (stock) | 5/5 checkable | 8/8 | 212s |
-
-Same accuracy, roughly four times faster. Two bugs came out of that run which no
-unit test would have found:
-
-- **HTTP 400 on the first question needing a file read.** Ollama defaults to a
-  4096-token context whatever the model supports, and this system prompt is
-  ~900 tokens before any tool output. The generated `Modelfile` now sets
-  `num_ctx`.
-- **"How many lines does config.py have?" → "10,306".** That is the file's size
-  in bytes, which `list_directory` had shown the model one step earlier; it
-  conflated the units. `read_file` now states `278 lines, 10,306 bytes` in its
-  header, both labelled. A fact the tool already holds should not be left to the
-  model to infer.
-
-If a fine-tune comes out worse than the stock model, say so and keep the stock
-one. A fine-tune nobody measured is not an improvement.
+No fine-tuned model is distributed with OmniAgent. The pipeline description
+above is for maintainers who want to work on their own run data.
 
 ---
 
@@ -710,8 +703,8 @@ workflow was rehearsed locally in a throwaway virtualenv holding only
 |---|---|
 | `Cannot reach the local model server (endpoint: loopback)` | Ollama is not running. Start it with `ollama serve`. |
 | `Model '...' is not installed on this Ollama server` | `ollama pull <model>`, or pass `--model` with one from `ollama list`. |
-| The agent answers maths without calling `calculate` | Lower `--temperature`, or use a larger instruction-tuned model. |
-| Replies keep breaking the format | The model is too small or is a reasoning model. Try `qwen2.5:7b` or `llama3.1:8b`. |
+| The agent answers maths without calling `calculate` | Lower `--temperature`. Other models are not tested. |
+| Replies keep breaking the format | Other models are not tested; use the default `qwen2.5-coder:7b`. |
 | It stops after 8 steps | Raise `--max-steps`. |
 | A setting is not what you expected | `python main.py --print-config` names the layer each value came from. |
 

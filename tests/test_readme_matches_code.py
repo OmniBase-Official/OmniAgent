@@ -1,0 +1,62 @@
+"""Keep the user-facing README defaults and tool list aligned with code."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from agent import DEFAULT_MODEL
+from tools import FIXED_TOOL_ALLOWLIST, TOOLS
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+README_PATH = REPOSITORY_ROOT / "README.md"
+
+
+def _table_rows_between(markdown: str, start: str, end: str) -> list[str]:
+    section = markdown.split(start, maxsplit=1)[1].split(end, maxsplit=1)[0]
+    return [line for line in section.splitlines() if line.startswith("| `")]
+
+
+def test_readme_cli_default_matches_the_code() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    rows = _table_rows_between(markdown, "### CLI options", "### REPL commands")
+    model_row = next(row for row in rows if row.startswith("| `--model` |"))
+    default = model_row.split("|")[2].strip().strip("`")
+
+    assert default == DEFAULT_MODEL
+
+
+def test_every_fixed_tool_has_a_row_in_the_readme() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    rows = _table_rows_between(markdown, "## Tools", "### Typed arguments")
+    signatures = {
+        row.split("`", maxsplit=2)[1].replace(r"\|", "|") for row in rows
+    }
+
+    assert {TOOLS[name].signature for name in FIXED_TOOL_ALLOWLIST} <= signatures
+
+
+def test_a_new_user_config_prints_the_shipped_default_without_a_model_call(
+    tmp_path: Path,
+) -> None:
+    shutil.copyfile(REPOSITORY_ROOT / "omniagent.toml", tmp_path / "omniagent.toml")
+
+    completed = subprocess.run(  # noqa: S603 - fixed argv, trusted local script
+        [sys.executable, "-B", str(REPOSITORY_ROOT / "main.py"), "--print-config"],
+        cwd=tmp_path,
+        env={
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("OMNIAGENT_")
+        },
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert DEFAULT_MODEL in completed.stdout
