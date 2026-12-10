@@ -16,6 +16,9 @@ from collect_dataset import main as collect_main
 
 from export_dataset import build_examples, collect_turns
 
+MAX_QUESTION_BANK_BYTES = 1024 * 1024
+MAX_QUESTION_SESSIONS = 10_000
+
 
 def test_collection_stops_before_model_preflight_when_persistent_logs_are_disabled(
     capsys: pytest.CaptureFixture[str],
@@ -115,6 +118,51 @@ def test_blank_lines_and_comments_are_skipped(tmp_path: Path) -> None:
     path.write_text("# a comment\n\n   \nWhat is 2 + 2?\n", encoding="utf-8")
 
     assert load_questions(path) == [["What is 2 + 2?"]]
+
+
+def test_a_question_bank_at_the_byte_limit_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "bounded-bank.txt"
+    body = b"q" + b" " * (MAX_QUESTION_BANK_BYTES - 1)
+    path.write_bytes(body)
+
+    assert load_questions(path) == [["q"]]
+
+
+def test_an_oversized_question_bank_is_refused_before_parsing(
+    tmp_path: Path,
+) -> None:
+    bank = tmp_path / PATH_MARKER
+    marker = b"QUESTION_CONTENT_CANARY"
+    bank.write_bytes(b"[" + b" " * MAX_QUESTION_BANK_BYTES + marker)
+
+    with pytest.raises(ValueError, match=r"byte.*limit") as caught:
+        load_questions(bank)
+
+    error = str(caught.value)
+    assert str(bank) in error
+    assert f"{MAX_QUESTION_BANK_BYTES}-byte" in error
+    assert marker.decode("ascii") not in error
+
+
+def test_the_question_bank_accepts_the_session_limit(tmp_path: Path) -> None:
+    bank = tmp_path / "sessions.txt"
+    bank.write_text("q\n" * MAX_QUESTION_SESSIONS, encoding="utf-8")
+
+    assert len(load_questions(bank)) == MAX_QUESTION_SESSIONS
+
+
+def test_too_many_question_sessions_are_refused_with_the_usage_error(
+    tmp_path: Path,
+) -> None:
+    bank = tmp_path / PATH_MARKER
+    bank.write_text("q\n" * (MAX_QUESTION_SESSIONS + 1), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"session.*limit") as caught:
+        load_questions(bank)
+
+    error = str(caught.value)
+    assert str(bank) in error
+    assert f"{MAX_QUESTION_SESSIONS}-session" in error
 
 
 # --------------------------------------------------------------------------- #
@@ -274,7 +322,7 @@ def test_an_unreadable_question_bank_is_refused_with_the_usual_usage_error(
     assert "line 1" not in error
 
 
-#: Stands for a path the caller typed. A refusal must say what happened, not repeat the path.
+#: Distinguishes bounded-file refusals, which name the path, from generic I/O errors.
 PATH_MARKER = "BANK-PATH-4711"
 OPEN_FAILURE = "the question bank file could not be opened or read"
 
@@ -304,7 +352,24 @@ def test_a_directory_given_as_the_question_bank_is_refused_the_same_way(
     bank = tmp_path / PATH_MARKER
     bank.mkdir()
 
-    assert_fixed_open_failure(refused_bank_error(bank, capsys))
+    error = refused_bank_error(bank, capsys)
+    assert str(bank) in error
+    assert "regular file" in error
+    assert f"{MAX_QUESTION_BANK_BYTES}-byte" in error
+
+
+def test_question_reader_checks_the_open_descriptor_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bank = tmp_path / "regular.txt"
+    bank.write_text("first question\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "collect_dataset.stat.S_ISREG",
+        lambda _mode: False,
+    )
+
+    with pytest.raises(ValueError, match="regular file"):
+        load_questions(bank)
 
 
 def test_a_question_bank_the_caller_may_not_read_is_refused_the_same_way(
@@ -314,9 +379,9 @@ def test_a_question_bank_the_caller_may_not_read_is_refused_the_same_way(
     bank = tmp_path / f"{PATH_MARKER}.txt"
     bank.write_text('["first"]\n', encoding="utf-8")
 
-    def denied(self: Path, *_args: object, **_kwargs: object) -> str:
-        raise PermissionError(13, "Permission denied", str(self))
+    def denied(*_args: object, **_kwargs: object) -> int:
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(Path, "read_text", denied)
+    monkeypatch.setattr("collect_dataset.os.open", denied)
 
     assert_fixed_open_failure(refused_bank_error(bank, capsys))

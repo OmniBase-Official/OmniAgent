@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -137,6 +138,54 @@ SESSIONS: list[list[str]] = [
     ["What is the full date today?", "How many months are left in the year?"],
 ]
 
+MAX_QUESTION_BANK_BYTES = 1024 * 1024
+MAX_QUESTION_SESSIONS = 10_000
+MAX_DISPLAY_PATH_CHARS = 240
+
+
+class QuestionBankError(ValueError):
+    """Raised when a question bank exceeds a bounded-input policy."""
+
+
+def _display_path(path: Path) -> str:
+    display = "".join(char if char.isprintable() else "?" for char in str(path))
+    tail_chars = MAX_DISPLAY_PATH_CHARS - 3
+    return display if len(display) <= MAX_DISPLAY_PATH_CHARS else f"...{display[-tail_chars:]}"
+
+
+def _read_question_bank_bytes(path: Path) -> bytes:
+    label = _display_path(path)
+    if not path.exists():
+        raise FileNotFoundError(path)
+    if not path.is_file():
+        raise QuestionBankError(
+            f"{label} is not a regular file within the {MAX_QUESTION_BANK_BYTES}-byte limit"
+        )
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+        if regular:
+            with os.fdopen(descriptor, "rb") as handle:
+                descriptor = -1
+                content = handle.read(MAX_QUESTION_BANK_BYTES + 1)
+        else:
+            content = b""
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+    if not regular:
+        raise QuestionBankError(
+            f"{label} is not a regular file within the {MAX_QUESTION_BANK_BYTES}-byte limit"
+        )
+    if len(content) > MAX_QUESTION_BANK_BYTES:
+        raise QuestionBankError(
+            f"{label} exceeds the {MAX_QUESTION_BANK_BYTES}-byte question-bank limit"
+        )
+    return content
+
 
 def load_questions(path: Path) -> list[list[str]]:
     """Read a question bank from a file.
@@ -145,10 +194,15 @@ def load_questions(path: Path) -> list[list[str]]:
     to ask in one conversation.
     """
     sessions: list[list[str]] = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    text = _read_question_bank_bytes(path).decode("utf-8")
+    for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        if len(sessions) >= MAX_QUESTION_SESSIONS:
+            raise QuestionBankError(
+                f"{_display_path(path)} exceeds the {MAX_QUESTION_SESSIONS}-session limit"
+            )
         if line.startswith("["):
             parsed = json.loads(line)
             sessions.append([str(item) for item in parsed])
@@ -193,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         sessions = load_questions(args.questions) if args.questions else list(SESSIONS)
+    except QuestionBankError as exc:
+        parser.error(str(exc))
     except RecursionError:
         parser.error("the question bank has JSON nesting that is too deep to read")
     except ValueError:

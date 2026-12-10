@@ -22,6 +22,7 @@ from config import (
     ConfigError,
     Settings,
     parse_env_file,
+    read_config_file,
     render,
     resolve,
 )
@@ -38,6 +39,8 @@ temperature = 0.0
 
 [profile.empty]
 """
+
+MAX_CONFIG_BYTES = 64 * 1024
 
 
 @pytest.fixture
@@ -226,6 +229,48 @@ def test_invalid_toml_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="not valid TOML"):
         settings_at(tmp_path, config_path=bad)
+
+
+def test_a_config_file_at_the_byte_limit_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "bounded.toml"
+    prefix = b"[defaults]\nmax_steps = 4\n"
+    path.write_bytes(prefix + b" " * (MAX_CONFIG_BYTES - len(prefix)))
+
+    assert read_config_file(path) == {"defaults": {"max_steps": 4}}
+
+
+def test_an_oversized_config_is_refused_before_toml_parsing(tmp_path: Path) -> None:
+    path = tmp_path / "oversized.toml"
+    marker = b"CONFIG_CONTENT_CANARY"
+    path.write_bytes(b"not = = " + b"x" * MAX_CONFIG_BYTES + marker)
+
+    with pytest.raises(ConfigError) as caught:
+        read_config_file(path)
+
+    error = str(caught.value)
+    assert str(path) in error
+    assert f"{MAX_CONFIG_BYTES}-byte" in error
+    assert marker.decode("ascii") not in error
+
+
+def test_a_non_regular_config_path_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as caught:
+        read_config_file(tmp_path)
+
+    assert str(tmp_path) in str(caught.value)
+    assert "regular file" in str(caught.value)
+    assert f"{MAX_CONFIG_BYTES}-byte" in str(caught.value)
+
+
+def test_config_reader_checks_the_open_descriptor_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "regular.toml"
+    path.write_text("[defaults]\nmax_steps = 4\n", encoding="utf-8")
+    monkeypatch.setattr("config.stat.S_ISREG", lambda _mode: False)
+
+    with pytest.raises(ConfigError, match="regular file"):
+        read_config_file(path)
 
 
 def test_an_unknown_setting_in_the_file_is_refused(tmp_path: Path) -> None:

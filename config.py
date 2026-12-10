@@ -23,7 +23,9 @@ A config file is TOML, read with the standard library -- no new dependency::
 
 from __future__ import annotations
 
+import io
 import os
+import stat
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -50,6 +52,47 @@ LOG_LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 #: Shortest string that can still be wrapped in a matching pair of quotes.
 _MIN_QUOTED_LENGTH: Final = 2
+_MAX_DISPLAY_PATH_CHARS: Final = 240
+MAX_CONFIG_BYTES: Final = 64 * 1024
+
+
+def _display_path(path: Path) -> str:
+    display = "".join(char if char.isprintable() else "?" for char in str(path))
+    tail_chars = _MAX_DISPLAY_PATH_CHARS - 3
+    return display if len(display) <= _MAX_DISPLAY_PATH_CHARS else f"...{display[-tail_chars:]}"
+
+
+def _read_config_bytes(path: Path) -> bytes:
+    label = _display_path(path)
+    if not path.exists():
+        raise FileNotFoundError(path)
+    if not path.is_file():
+        raise ConfigError(
+            f"{label} is not a regular file within the {MAX_CONFIG_BYTES}-byte limit"
+        )
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+        if regular:
+            with os.fdopen(descriptor, "rb") as handle:
+                descriptor = -1
+                content = handle.read(MAX_CONFIG_BYTES + 1)
+        else:
+            content = b""
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+    if not regular:
+        raise ConfigError(
+            f"{label} is not a regular file within the {MAX_CONFIG_BYTES}-byte limit"
+        )
+
+    if len(content) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"{label} exceeds the {MAX_CONFIG_BYTES}-byte config limit")
+    return content
 
 
 class ConfigError(ValueError):
@@ -157,8 +200,8 @@ def read_env_file(path: Path) -> dict[str, str]:
 def read_config_file(path: Path) -> dict[str, Any]:
     """Load a TOML config file, or raise :class:`ConfigError`."""
     try:
-        with path.open("rb") as handle:
-            data: dict[str, Any] = tomllib.load(handle)
+        content = _read_config_bytes(path)
+        data: dict[str, Any] = tomllib.load(io.BytesIO(content))
     except FileNotFoundError as exc:
         raise ConfigError(f"no such config file: {path}") from exc
     except tomllib.TOMLDecodeError as exc:
