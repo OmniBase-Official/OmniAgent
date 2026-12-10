@@ -58,7 +58,7 @@ _MODEL_CLI_CAPABILITIES = frozenset({"inspect_default_model_cli"})
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_API_KEY = "local-ollama"  # Ollama ignores it; the client demands one.
-DEFAULT_MODEL = "qwen2.5:7b"
+DEFAULT_MODEL = "qwen2.5-coder:7b"
 
 _ALLOWED_SCHEME = "http"
 _ENDPOINT_POLICY_PREFIX = "base_url must name the local loopback endpoint:"

@@ -24,7 +24,7 @@ from openai import APIStatusError
 
 import main as main_module
 import observability as obs
-from agent import AgentConfig, AgentError, ReActAgent
+from agent import DEFAULT_MODEL, AgentConfig, AgentError, ReActAgent
 from tests.fakes import FakeOpenAI
 from tests.log_capture import configure_memory_sink, read_lines, reset_capture
 
@@ -80,7 +80,7 @@ def test_preflight_prints_only_the_endpoint_host_and_port(
 ) -> None:
     agent = ReActAgent(
         config=AgentConfig(base_url=base_url, verbose=False),
-        client=FakeOpenAI(models=["qwen2.5:7b"]).as_client(),
+        client=FakeOpenAI(models=[DEFAULT_MODEL]).as_client(),
         printer=lambda _: None,
     )
 

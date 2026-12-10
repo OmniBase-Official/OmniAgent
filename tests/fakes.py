@@ -13,6 +13,8 @@ from typing import Any, cast
 
 from openai import OpenAI
 
+from agent import DEFAULT_MODEL
+
 
 @dataclass
 class FakeUsage:
@@ -119,7 +121,7 @@ class FakeOpenAI:
         entries: list[str | Exception] = list(script or replies or [])
         self.completions = FakeCompletions(entries, error=completion_error)
         self.chat = FakeChat(self.completions)
-        self.models = FakeModels(models if models is not None else ["qwen2.5:7b"], models_error)
+        self.models = FakeModels(models if models is not None else [DEFAULT_MODEL], models_error)
 
     @property
     def calls(self) -> list[dict[str, Any]]:

@@ -13,7 +13,7 @@ can show not just what the agent will do but why.
 A config file is TOML, read with the standard library -- no new dependency::
 
     [defaults]
-    model = "qwen2.5:7b"
+    model = "qwen2.5-coder:7b"
     log_level = "INFO"
 
     [profile.demo]
