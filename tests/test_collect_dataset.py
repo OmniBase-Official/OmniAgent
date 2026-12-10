@@ -139,7 +139,7 @@ def test_an_oversized_question_bank_is_refused_before_parsing(
         load_questions(bank)
 
     error = str(caught.value)
-    assert str(bank) in error
+    assert PATH_MARKER not in error
     assert f"{MAX_QUESTION_BANK_BYTES}-byte" in error
     assert marker.decode("ascii") not in error
 
@@ -161,7 +161,7 @@ def test_too_many_question_sessions_are_refused_with_the_usage_error(
         load_questions(bank)
 
     error = str(caught.value)
-    assert str(bank) in error
+    assert PATH_MARKER not in error
     assert f"{MAX_QUESTION_SESSIONS}-session" in error
 
 
@@ -322,7 +322,7 @@ def test_an_unreadable_question_bank_is_refused_with_the_usual_usage_error(
     assert "line 1" not in error
 
 
-#: Distinguishes bounded-file refusals, which name the path, from generic I/O errors.
+#: Distinguishes bounded-file refusals from generic I/O errors without exposing the path.
 PATH_MARKER = "BANK-PATH-4711"
 OPEN_FAILURE = "the question bank file could not be opened or read"
 
@@ -353,7 +353,7 @@ def test_a_directory_given_as_the_question_bank_is_refused_the_same_way(
     bank.mkdir()
 
     error = refused_bank_error(bank, capsys)
-    assert str(bank) in error
+    assert PATH_MARKER not in error
     assert "regular file" in error
     assert f"{MAX_QUESTION_BANK_BYTES}-byte" in error
 
@@ -361,15 +361,17 @@ def test_a_directory_given_as_the_question_bank_is_refused_the_same_way(
 def test_question_reader_checks_the_open_descriptor_type(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bank = tmp_path / "regular.txt"
+    bank = tmp_path / PATH_MARKER
     bank.write_text("first question\n", encoding="utf-8")
     monkeypatch.setattr(
         "collect_dataset.stat.S_ISREG",
         lambda _mode: False,
     )
 
-    with pytest.raises(ValueError, match="regular file"):
+    with pytest.raises(ValueError, match="regular file") as caught:
         load_questions(bank)
+
+    assert PATH_MARKER not in str(caught.value)
 
 
 def test_a_question_bank_the_caller_may_not_read_is_refused_the_same_way(

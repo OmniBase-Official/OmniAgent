@@ -140,26 +140,19 @@ SESSIONS: list[list[str]] = [
 
 MAX_QUESTION_BANK_BYTES = 1024 * 1024
 MAX_QUESTION_SESSIONS = 10_000
-MAX_DISPLAY_PATH_CHARS = 240
 
 
 class QuestionBankError(ValueError):
     """Raised when a question bank exceeds a bounded-input policy."""
 
 
-def _display_path(path: Path) -> str:
-    display = "".join(char if char.isprintable() else "?" for char in str(path))
-    tail_chars = MAX_DISPLAY_PATH_CHARS - 3
-    return display if len(display) <= MAX_DISPLAY_PATH_CHARS else f"...{display[-tail_chars:]}"
-
-
 def _read_question_bank_bytes(path: Path) -> bytes:
-    label = _display_path(path)
     if not path.exists():
         raise FileNotFoundError(path)
     if not path.is_file():
         raise QuestionBankError(
-            f"{label} is not a regular file within the {MAX_QUESTION_BANK_BYTES}-byte limit"
+            f"the question bank is not a regular file within the "
+            f"{MAX_QUESTION_BANK_BYTES}-byte limit"
         )
 
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -178,11 +171,12 @@ def _read_question_bank_bytes(path: Path) -> bytes:
 
     if not regular:
         raise QuestionBankError(
-            f"{label} is not a regular file within the {MAX_QUESTION_BANK_BYTES}-byte limit"
+            f"the question bank is not a regular file within the "
+            f"{MAX_QUESTION_BANK_BYTES}-byte limit"
         )
     if len(content) > MAX_QUESTION_BANK_BYTES:
         raise QuestionBankError(
-            f"{label} exceeds the {MAX_QUESTION_BANK_BYTES}-byte question-bank limit"
+            f"the question bank exceeds the {MAX_QUESTION_BANK_BYTES}-byte question-bank limit"
         )
     return content
 
@@ -201,7 +195,7 @@ def load_questions(path: Path) -> list[list[str]]:
             continue
         if len(sessions) >= MAX_QUESTION_SESSIONS:
             raise QuestionBankError(
-                f"{_display_path(path)} exceeds the {MAX_QUESTION_SESSIONS}-session limit"
+                f"the question bank exceeds the {MAX_QUESTION_SESSIONS}-session limit"
             )
         if line.startswith("["):
             parsed = json.loads(line)
