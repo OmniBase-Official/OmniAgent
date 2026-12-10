@@ -18,6 +18,7 @@ from tests.log_capture import (
 from tests.log_capture import (
     read_lines as read_memory_lines,
 )
+from tools import FIXED_TOOL_ALLOWLIST
 
 
 @pytest.fixture(autouse=True)
@@ -415,6 +416,10 @@ def test_agent_logs_do_not_propagate_to_the_root_logger(tmp_path: Path) -> None:
 def test_get_logger_returns_children() -> None:
     assert obs.get_logger().name == obs.LOGGER_NAME
     assert obs.get_logger("tools").name == f"{obs.LOGGER_NAME}.tools"
+
+
+def test_fixed_tool_names_match_the_dispatcher_allowlist() -> None:
+    assert obs.FIXED_TOOL_NAMES == FIXED_TOOL_ALLOWLIST
 
 
 def test_child_logger_events_do_not_persist_context_or_logger_names(tmp_path: Path) -> None:

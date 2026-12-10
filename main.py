@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import observability as obs
 from agent import (
@@ -201,7 +202,13 @@ def preflight(agent: ReActAgent) -> bool:
         print(Style.red(f"[!] {exc}"))
         return False
 
-    print(Style.dim(f"    endpoint : {agent.config.base_url}"))
+    endpoint = urlsplit(agent.config.base_url)
+    host = endpoint.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = endpoint.port if endpoint.port is not None else 80
+    endpoint_host_port = f"{host}:{port}"
+    print(Style.dim(f"    endpoint : {endpoint_host_port}"))
     print(Style.dim(f"    model    : {agent.config.model}"))
 
     if available and not model_is_installed(agent.config.model, available):

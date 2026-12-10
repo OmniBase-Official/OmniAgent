@@ -114,6 +114,14 @@ sentence stays wrong until someone rewrites it.
 | Training | `scripts/build_notebook.py` generates `notebooks/train_omniagent_lora.ipynb`. The workflow downloads/loads model assets, trains and merges locally, clones `llama.cpp` from GitHub if missing, converts to GGUF, and registers through local Ollama. Network use is part of training. |
 | Packaging | `pyproject.toml:46` ships eight flat `py-modules` into the installing user's top-level namespace, with no `[project.scripts]` entry point. **Both are release blockers and neither is a code-quality problem.** ADR-0002. |
 
+> **Note, 2026-12-10 (verified against current source):** The historical Logging
+> row above describes older behavior. The current closed telemetry schema only
+> persists `record_type` and `event` envelope fields plus status, duration,
+> step count, fixed tool names, `model_digest`, and runtime version; it drops
+> trajectory content and exception details before logging. Preflight now
+> displays only the parsed host and port, with brackets retained for IPv6
+> literals.
+
 ## Model-facing capabilities
 
 - `calculate` evaluates an allowlisted arithmetic AST; it does not call Python

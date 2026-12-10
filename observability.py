@@ -1,6 +1,6 @@
 """Write sanitized operational telemetry with a closed field schema.
 
-Only event status, duration, step count, fixed tool names, model tags/digests,
+Only event status, duration, step count, fixed tool names, ``model_digest``,
 and the runtime version are persisted. Trajectory data belongs in a separately
 approved dataset sink and is never accepted by this module.
 """
@@ -33,6 +33,7 @@ FIXED_TOOL_NAMES: Final[frozenset[str]] = frozenset(
         "list_directory",
         "search_text",
         "file_info",
+        "inspect_config_precedence",
     }
 )
 
