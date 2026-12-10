@@ -999,6 +999,7 @@ class ReActAgent:
                 reply = self._complete(scratchpad)
                 step = _parse(reply)
                 self.last_trace.append(step)
+                self._log_policy_violations(step, len(self.last_trace))
                 self._trace(iteration, step)
 
                 if step.final_answer is None and step.action is None:
@@ -1196,6 +1197,20 @@ class ReActAgent:
         if trace_observation:
             self._trace_observation(observation)
         return observation
+
+    def _log_policy_violations(self, step: Step, step_count: int) -> None:
+        """Record out-of-policy action names through the fixed telemetry schema."""
+        action_names = (() if step.action is None else (step.action,)) + step.ignored_actions
+        for tool_name in action_names:
+            if tool_name not in self.allowed_tools:
+                obs.event(
+                    "agent.tool.policy_violation",
+                    logger=_log,
+                    level=logging.WARNING,
+                    status="rejected",
+                    step_count=step_count,
+                    tool_name=tool_name,
+                )
 
     def _finish(self, question: str, answer: str, started: float, steps: int) -> str:
         obs.event(
@@ -1445,6 +1460,7 @@ class ReActAgent:
         reply = self._complete(scratchpad, stop=False)
         step = _parse(reply)
         self.last_trace.append(step)
+        self._log_policy_violations(step, len(self.last_trace))
         if step.final_answer:
             return step.final_answer
         # Plain prose with no markers is still usable, which is what this path
