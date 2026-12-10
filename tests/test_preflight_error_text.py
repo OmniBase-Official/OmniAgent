@@ -65,6 +65,33 @@ def test_the_cli_preflight_prints_neither_the_body_nor_logs_it(
     assert CANARY not in captured.out + captured.err
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected_endpoint"),
+    [
+        ("http://127.0.0.1:11434/v1", "127.0.0.1:11434"),
+        ("http://127.0.0.1/v1", "127.0.0.1:80"),
+        ("http://[::1]:1234/v1", "[::1]:1234"),
+    ],
+)
+def test_preflight_prints_only_the_endpoint_host_and_port(
+    base_url: str,
+    expected_endpoint: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    agent = ReActAgent(
+        config=AgentConfig(base_url=base_url, verbose=False),
+        client=FakeOpenAI(models=["qwen2.5:7b"]).as_client(),
+        printer=lambda _: None,
+    )
+
+    assert main_module.preflight(agent) is True
+
+    output = capsys.readouterr().out
+    assert f"endpoint : {expected_endpoint}" in output
+    assert base_url not in output
+    assert "/v1" not in output
+
+
 def test_the_error_event_is_given_no_body_and_writes_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
