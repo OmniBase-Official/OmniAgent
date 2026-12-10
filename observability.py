@@ -33,6 +33,7 @@ FIXED_TOOL_NAMES: Final[frozenset[str]] = frozenset(
         "list_directory",
         "search_text",
         "file_info",
+        "inspect_config_precedence",
     }
 )
 
