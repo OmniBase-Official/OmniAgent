@@ -216,7 +216,7 @@ into the dataset.
 ### 1. Get the source
 
 ```bash
-git clone https://github.com/OmniBase-Official/OmniAgent.git
+git clone https://github.com/mntoyg/OmniAgent.git
 cd OmniAgent
 ```
 
@@ -381,8 +381,8 @@ python main.py --profile personal --print-config
 model                 qwen2.5-coder:7b                    file:defaults
 base_url              http://127.0.0.1:11434/v1           built-in
 api_key               ***redacted***                      built-in
-temperature           0.0                                 profile:demo
-max_steps             8                                   profile:demo
+temperature           0.0                                 profile:personal
+max_steps             8                                   profile:personal
 log_file              None                                built-in
 ```
 

@@ -60,3 +60,11 @@ def test_a_new_user_config_prints_the_shipped_default_without_a_model_call(
 
     assert completed.returncode == 0, completed.stderr
     assert DEFAULT_MODEL in completed.stdout
+
+
+def test_readme_uses_the_mirror_clone_url_and_personal_profile_output() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    clone_lines = [line for line in markdown.splitlines() if line.startswith("git clone ")]
+
+    assert clone_lines == ["git clone https://github.com/mntoyg/OmniAgent.git"]
+    assert "profile:demo" not in markdown
