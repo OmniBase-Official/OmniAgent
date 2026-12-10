@@ -139,6 +139,20 @@ def test_each_file_reader_rejects_a_fifo_swapped_after_its_type_check(
     assert completed.stdout.strip() == "refused"
 
 
+def test_open_regular_file_rejects_a_second_hard_link(tmp_path: Path) -> None:
+    target = tmp_path / "target.txt"
+    alias = tmp_path / "alias.txt"
+    target.write_text("fixture\n", encoding="utf-8")
+    try:
+        os.link(target, alias)
+    except (NotImplementedError, OSError):
+        pytest.skip("hard links are unavailable in this environment")
+
+    with pytest.raises(SandboxError, match="that file is not readable by the agent"):
+        with sandbox.open_regular_file(target):
+            pytest.fail("a file with a second hard link was opened")
+
+
 @pytest.fixture
 def outside(tmp_path: Path) -> Path:
     """A secret that lives next to the workspace, not inside it."""
