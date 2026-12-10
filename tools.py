@@ -752,8 +752,10 @@ def search_text(  # noqa: PLR0912 - a guard per thing that can go wrong in a wal
                 with open_regular_file(resolved) as (handle, size):
                     if size > workspace.max_file_bytes:
                         continue
+                    blob = handle.read(workspace.max_file_bytes + 1)
+                    if len(blob) > workspace.max_file_bytes:
+                        continue
                     scanned += 1
-                    blob = handle.read()
             except (OSError, SandboxError):
                 continue
             if b"\0" in blob[:_BINARY_SNIFF_BYTES]:

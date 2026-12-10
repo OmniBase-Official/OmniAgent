@@ -12,7 +12,9 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -151,6 +153,52 @@ def test_open_regular_file_rejects_a_second_hard_link(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match="that file is not readable by the agent"):
         with sandbox.open_regular_file(target):
             pytest.fail("a file with a second hard link was opened")
+
+
+@pytest.mark.parametrize("operation", ["read_text", "read_text_range", "search_text"])
+def test_readers_bound_bytes_when_a_file_grows_after_the_size_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    target = root / "growing.txt"
+    target.write_bytes(b"needle")
+    workspace = Workspace.at(root, max_file_bytes=8)
+    real_open = sandbox.open_regular_file
+    requested_sizes: list[int] = []
+
+    class GrowingHandle:
+        def __init__(self, handle: BinaryIO) -> None:
+            self.handle = handle
+
+        def read(self, size: int = -1) -> bytes:
+            requested_sizes.append(size)
+            with target.open("ab") as writer:
+                writer.write(b"x" * 32)
+            return self.handle.read(size)
+
+    @contextmanager
+    def grow_after_fstat(path: Path) -> Iterator[tuple[GrowingHandle, int]]:
+        with real_open(path) as (handle, size):
+            yield GrowingHandle(handle), size
+
+    if operation == "search_text":
+        import tools
+
+        monkeypatch.setattr(tools, "open_regular_file", grow_after_fstat)
+        with sandbox.workspace_scope(workspace):
+            result = tools.search_text("needle", "growing.txt")
+        assert "(0 files searched)" in result
+    else:
+        monkeypatch.setattr(sandbox, "open_regular_file", grow_after_fstat)
+        with pytest.raises(SandboxError) as caught:
+            if operation == "read_text":
+                workspace.read_text("growing.txt")
+            else:
+                workspace.read_text_range("growing.txt", 1, 1)
+        assert str(caught.value) == "growing.txt is 9 bytes, over the 8-byte limit"
+
+    assert requested_sizes == [workspace.max_file_bytes + 1]
 
 
 @pytest.fixture

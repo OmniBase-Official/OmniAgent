@@ -276,7 +276,12 @@ class Workspace:
                     f"{self.display(path)} is {size} bytes, over the "
                     f"{self.max_file_bytes}-byte limit"
                 )
-            blob = handle.read()
+            blob = handle.read(self.max_file_bytes + 1)
+            if len(blob) > self.max_file_bytes:
+                raise SandboxError(
+                    f"{self.display(path)} is {len(blob)} bytes, over the "
+                    f"{self.max_file_bytes}-byte limit"
+                )
         if b"\0" in blob[:_BINARY_SNIFF_BYTES]:
             raise SandboxError(f"{self.display(path)} looks like a binary file")
 
@@ -311,7 +316,12 @@ class Workspace:
                     f"{self.display(path)} is {size} bytes, over the "
                     f"{self.max_file_bytes}-byte limit"
                 )
-            blob = handle.read()
+            blob = handle.read(self.max_file_bytes + 1)
+            if len(blob) > self.max_file_bytes:
+                raise SandboxError(
+                    f"{self.display(path)} is {len(blob)} bytes, over the "
+                    f"{self.max_file_bytes}-byte limit"
+                )
         if b"\0" in blob[:_BINARY_SNIFF_BYTES]:
             raise SandboxError(f"{self.display(path)} looks like a binary file")
 
