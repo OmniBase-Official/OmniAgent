@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -434,3 +434,27 @@ def test_child_logger_events_do_not_persist_context_or_logger_names(tmp_path: Pa
     assert "logger" not in record
     assert "turn" not in record
     assert "session_id" not in record
+
+
+def test_formatter_filters_fields_before_sanitizing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[dict[str, Any]] = []
+
+    def record_fields(event: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+        received.append(dict(fields))
+        return {"event": event}
+
+    monkeypatch.setattr(obs, "_sanitise_event", record_fields)
+    record = logging.makeLogRecord(
+        {
+            "event": "agent.turn.start",
+            "status": "started",
+            "formatter_extra": "FORMATTER_FILTER_CANARY",
+        }
+    )
+
+    obs.JsonLinesFormatter().format(record)
+
+    assert len(received) == 1
+    assert "formatter_extra" not in received[0]
