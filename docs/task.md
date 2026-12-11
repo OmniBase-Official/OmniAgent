@@ -1166,3 +1166,5 @@ Scope assumed: the contract's first-use MVP (one user, own machine, read-only). 
 - **Owner ruling 150 (2026-12-11, PM 05 chat): "A: do not publish"** (the fine-tuned model). No change needed: the README already says no fine-tuned model is distributed.
 
 - **Owner ruling 151 (2026-12-11, PM 05 chat): "A: leave it"** (git history identities, 25 commits by `t <t@example.com>`, and the internal notes under `docs/`). No change; history is not rewritten.
+
+- **Owner ruling 152 (2026-12-11, PM 05 chat): "A: after the reset"** (the 36-trial pilot; reset 2026-12-12 03:00 UTC). **Resume here:** (1) AI/ML proposes the threshold and reporting method (contract section 6), owner approves; (2) close the gate 6 gap first (stop-on-drift rechecks the fixture only, C-SAE-13); (3) then the pilot, under the eval lock. It belongs to the next version; `v0.1.0` is published and does not wait for it. **State (MEASURED):** integration 5c1a8bd/5c1a8bd, main checkout 5c1a8bd (clean); eval lock none; open PRs: mntoyg none; organization none. Owner housekeeping: delete `.scratch/pm-cleaninstall` and `.scratch/pm-tools-gitleaks`.
