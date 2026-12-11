@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -83,3 +84,21 @@ def test_readme_documents_supported_platforms_and_ci() -> None:
     assert "CI runs the test suite on both" in setup
     assert "CI test suite runs on both" in limitations
     assert "macOS/Linux" not in markdown
+
+
+def test_readme_powershell_tool_input_matches_json() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    prefix = "python main.py --tool read_file --tool-input "
+    commands = [
+        line.removeprefix(prefix)
+        for line in markdown.splitlines()
+        if line.startswith(prefix)
+    ]
+
+    assert len(commands) == 2
+    regular = next(command for command in commands if r'\"' not in command)
+    powershell = next(command for command in commands if r'\"' in command)
+    regular_json = regular[1:-1]
+    powershell_json = powershell[1:-1].replace(r'\"', '"')
+
+    assert json.loads(powershell_json) == json.loads(regular_json)

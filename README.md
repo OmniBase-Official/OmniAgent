@@ -301,6 +301,12 @@ python main.py --tool read_file --tool-input '{"path":"agent.py","start_line":48
 python main.py --tool inspect_config_precedence --tool-input config.py
 ```
 
+Windows PowerShell 5.1 strips the inner double quotes in the command above, so use this escaped form in that shell:
+
+```powershell
+python main.py --tool read_file --tool-input '{\"path\":\"agent.py\",\"start_line\":48,\"end_line\":58}'
+```
+
 Direct tool mode uses the same validated tool schemas and workspace sandbox, but
 does not start or contact Ollama. In the interactive REPL, use `/tool
 list_directory .` for the same fast path. Regular questions still use the ReAct
