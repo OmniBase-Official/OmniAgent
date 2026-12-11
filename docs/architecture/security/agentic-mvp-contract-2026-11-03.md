@@ -26,7 +26,9 @@ The source defaults to `http://127.0.0.1:11434/v1`. `base_url` can be overridden
 
 **Amendment record, 2026-12-07 (owner-approved; PM rulings 101 and 102).** The paragraph that now begins *"The source defaults to"* originally read: *"The current source defaults to `http://localhost:11434/v1`, but `base_url` can be overridden. The source does not currently enforce loopback-only access. Enforcement and negative tests are required before a private pilot can claim this contract."* Its last sentence, the requirement, is kept unchanged. Everything else in this section is unchanged.
 
-**Approved baseline choice:** the shipped `demo` profile's `omniagent-v2`, with temperature `0` and `max_steps=8`. Freeze the exact model digest and Ollama version at preflight before any completion request. The built-in default (`qwen2.5:7b`) and TOML default (`qwen2.5-coder:7b`) differ, so relying on an implicit default is not acceptable. Model availability and capability are currently unverified.
+**Approved baseline choice:** the shipped `demo` profile's `omniagent-v2`, with temperature `0` and `max_steps=8`. Freeze the exact model digest and Ollama version at preflight before any completion request. The built-in default and the shipped TOML default are both `qwen2.5-coder:7b`, which is not the baseline model, so relying on an implicit default is not acceptable. Model availability and capability are currently unverified.
+
+**Amendment record, 2026-12-11 (owner-approved).** The sentence of the paragraph above that begins *"The built-in default"* originally read: *"The built-in default (`qwen2.5:7b`) and TOML default (`qwen2.5-coder:7b`) differ, so relying on an implicit default is not acceptable."* On 2026-12-10 the owner changed the default model to `qwen2.5-coder:7b` (integration `cc16851`). The baseline and the requirement are unchanged.
 
 For evaluation, propose application-level `max_retries=0`, a bounded timeout, and no replacement trial. The OpenAI client is configured with its own retry count at zero, but the agent's separate retry setting currently defaults to two; both layers must be recorded and tested.
 
