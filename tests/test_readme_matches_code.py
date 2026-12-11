@@ -68,3 +68,18 @@ def test_readme_uses_the_mirror_clone_url_and_personal_profile_output() -> None:
 
     assert clone_lines == ["git clone https://github.com/mntoyg/OmniAgent.git"]
     assert "profile:demo" not in markdown
+
+
+def test_readme_documents_supported_platforms_and_ci() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    setup = markdown.split("## Setup", maxsplit=1)[1].split("\n## ", maxsplit=1)[0]
+    limitations = markdown.split("## Known limitations", maxsplit=1)[1].split(
+        "\n## ", maxsplit=1
+    )[0]
+
+    for section in (setup, limitations):
+        assert "Supported platforms are Windows and Linux" in section
+        assert "Python 3.12" in section
+    assert "CI runs the test suite on both" in setup
+    assert "CI test suite runs on both" in limitations
+    assert "macOS/Linux" not in markdown
