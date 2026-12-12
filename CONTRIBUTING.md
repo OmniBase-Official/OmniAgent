@@ -63,7 +63,7 @@ yourself first all the same.
 
 - [`docs/architecture/README.md`](docs/architecture/README.md): the architecture documents and their status.
 - [`docs/architecture/security/`](docs/architecture/security/): the approved contract and the threat model.
-- [`docs/architecture/repository-map.md`](docs/architecture/repository-map.md): what each path is for.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): where each thing is.
 
 To report a vulnerability, follow [`SECURITY.md`](SECURITY.md), not a public issue. Participation is governed by
 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).

@@ -13,7 +13,7 @@ and where this directory and the contract differ, the contract governs.
 | [ADR-0003](ADR-0003-the-two-mains.md) | What is on each of the two `main`s (`origin` 3c76fd2, `organization` 5005039), measured: redundant, complementary and contradictory by file; the cross-run test matrix; the carry-over inventory | **Accepted — option A (G canonical), owner ruling 2026-11-22.** Its endpoint, holdout and `securefs.py` questions are still the owner's |
 | [system-overview.md](system-overview.md) | Data flow, components, trust boundaries, the served model's identity | Current at `ae5cd95` |
 | [security-and-ethics.md](security-and-ethics.md) | Evidence ledger, licensing and provenance inventory, what is missing before a pilot | Current at `ae5cd95` |
-| [repository-map.md](repository-map.md) | What each path is for, and what is deliberately not on `main` | Current at `ae5cd95` |
+| [repository map, 2026-11-04](../history/repository-map-2026-11-04.md) | What each path was for at that date | History; the current index is [ARCHITECTURE.md](../../ARCHITECTURE.md) |
 | [security/](security/) | The owner-approved security design: [the agentic MVP contract](security/agentic-mvp-contract-2026-11-03.md), [the search-boundary threat model](security/threat-model-2026-11-02-the-search-boundary.md) and the two amendment proposals the contract links to ([endpoint](security/proposed-contract-amendment-endpoint-2026-11-22.md), [seventh tool](security/proposed-contract-amendment-seventh-tool-2026-11-25.md)) | Approved; the contract governs where documents differ |
 
 ## The rules these documents are held to
