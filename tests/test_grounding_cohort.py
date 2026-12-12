@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -3022,6 +3023,155 @@ def test_facts_may_be_seen_across_turns(monkeypatch: pytest.MonkeyPatch) -> None
     result, _ = _cohort(task, [_call("read_file"), _says(0), _call("read_file"), _says(1)])
 
     assert result.records[0]["intermediate_ok"] is True
+
+
+def _narrow_window(monkeypatch: pytest.MonkeyPatch, *observations: str, steps: int = 8) -> None:
+    """Leave the request after the last tool call 30 tokens short of room for it."""
+    with monkeypatch.context() as scratch:
+        _results(scratch, *observations)
+        task = _freeze(scratch, _fact_task())
+        calls = [_call("read_file")] * len(observations)
+        _, fake = _cohort(task, [*calls, _says(0)], max_steps=steps)
+    request = fake.calls[len(observations)]["messages"]
+    needed = sum(agent_module._estimate_tokens(m) for m in request)
+    config = agent_module.AgentConfig
+    window = needed + config.model_fields["reply_reserve"].default - 30
+    monkeypatch.setattr(cohort_module, "AgentConfig", partial(config, context_window=window))
+
+
+def _everything_sent(fake: FakeOpenAI) -> str:
+    return "\n".join(m["content"] for call in fake.calls for m in call["messages"])
+
+
+@pytest.mark.parametrize(("tail", "seen"), [(False, True), (True, False)], ids=["kept", "cut"])
+def test_a_fact_clipped_to_fit_the_window_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch, tail: bool, seen: bool
+) -> None:
+    filler = "filler line\n" * 40
+    observation = (
+        f"{_token(1)}\n{filler}{_token(2)}" if tail else f"{_token(1)} {_token(2)}\n{filler}"
+    )
+    _narrow_window(monkeypatch, observation)
+    _results(monkeypatch, observation)
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, fake = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert (_token(2) in _everything_sent(fake)) is seen
+    assert result.records[0]["intermediate_ok"] is seen
+
+
+@pytest.mark.parametrize("narrow", [True, False], ids=["dropped", "sent"])
+@pytest.mark.parametrize(
+    ("earlier", "steps", "instruction"),
+    [
+        ((), 1, "You have used all 1 available steps"),
+        (("nothing", "nothing"), 8, "You have already called read_file"),
+    ],
+    ids=["forced-final", "repeat-warning"],
+)
+def test_a_result_dropped_for_the_instruction_after_it_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch,
+    narrow: bool,
+    earlier: tuple[str, ...],
+    steps: int,
+    instruction: str,
+) -> None:
+    """The result is never the newest message, so fitting drops it whole."""
+    observations = (*earlier, f"{_token(1)} {_token(2)}\n" + "filler line\n" * 40)
+    if narrow:
+        _narrow_window(monkeypatch, *observations, steps=steps)
+    _results(monkeypatch, *observations)
+    task = _freeze(monkeypatch, _fact_task())
+    calls = [_call("read_file")] * len(observations)
+
+    result, fake = _cohort(task, [*calls, _says(0)], max_steps=steps)
+
+    assert instruction in fake.calls[-1]["messages"][-1]["content"]
+    assert (_token(2) in _everything_sent(fake)) is not narrow
+    assert result.records[0]["intermediate_ok"] is not narrow
+
+
+def test_a_result_no_reply_ever_answered_is_not_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"{_token(1)} {_token(2)}")
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, _ = _cohort(task, [_call("read_file"), _model_gone()])
+
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["intermediate_ok"] is False
+
+
+@pytest.mark.parametrize(("after", "seen"), [(" ", True), ("9", False)], ids=["whole", "part"])
+def test_a_token_cut_in_two_is_not_the_shorter_token(
+    monkeypatch: pytest.MonkeyPatch, after: str, seen: bool
+) -> None:
+    """The cap ends the line right after the second value."""
+    limit = agent_module.AgentConfig().max_observation_tokens * agent_module._CHARS_PER_TOKEN
+    head, last = f"{_token(1)} ", f" {_token(2)}"
+    observation = head + "." * (limit - len(head) - len(last)) + last + after + "tail"
+    _results(monkeypatch, observation)
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["intermediate_ok"] is seen
+
+
+def test_facts_from_a_route_the_agent_answers_itself_still_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second turn asks the model nothing, so there is no request to read."""
+    _results(monkeypatch, _token(1), _token(2))
+    task = _fact_task(follow_ups=1)
+    route = replace(task.follow_ups[0], prompt="Explain the config.resolve() precedence")
+    task = _freeze(
+        monkeypatch,
+        replace(task, follow_ups=(route,), allowlist=("read_file", "inspect_config_precedence")),
+    )
+
+    result, fake = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert len(fake.calls) == 2
+    assert result.records[0]["intermediate_ok"] is True
+
+
+def test_a_result_is_not_counted_again_in_a_later_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counted twice, two results in the wrong order would read as the right one."""
+    _results(monkeypatch, _token(2), _token(1))
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, _ = _cohort(
+        task, [_call("read_file"), _call("read_file", "y"), _says(0), _says(1)]
+    )
+
+    assert result.records[0]["intermediate_ok"] is False
+
+
+def test_the_header_of_a_search_does_not_stretch_how_much_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second value sits on the first line the cap drops."""
+    limit = agent_module.AgentConfig().max_observation_tokens * agent_module._CHARS_PER_TOKEN
+    header, first = "h" * 100, f"{_token(1)} "
+    shown = first + "." * (limit - 120 - len(first))
+    _results(monkeypatch, f"{header}\n{shown}\n{_token(2)} {'.' * 40}")
+
+    record = _fact_record(monkeypatch, _call("search_text"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_only_a_result_the_harness_sent_is_read_back_from_a_request() -> None:
+    """A reply can open like a tool result; it is the model's own text."""
+    messages = [
+        {"role": "user", "content": "Observation: from the tool"},
+        {"role": "assistant", "content": "Observation: made up"},
+    ]
+
+    assert cohort_module._carried_result(messages) == "from the tool"
 
 
 def test_a_task_without_intermediate_facts_has_no_verdict(

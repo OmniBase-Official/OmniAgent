@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -29,7 +30,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import astuple, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
@@ -41,7 +42,7 @@ from agent import (
     AgentConfig,
     AgentError,
     ReActAgent,
-    cap_observation,
+    Step,
     validate_openai_client_endpoint,
 )
 from sandbox import get_workspace, set_workspace
@@ -692,12 +693,15 @@ def grade(task: Task, answer: str, *, root: Path = PROJECT) -> tuple[bool, bool]
     return grounded, named
 
 
-def _names_value(text: str, value: str) -> bool:
+def _names_value(text: str, value: str, *, within: int | None = None) -> bool:
     """Whether ``value`` stands in ``text`` on its own, not inside a longer token.
 
     Only ASCII letters, digits and underscore extend a token, so Thai or CJK
     text written against a value does not hide it. A number is also not found
     inside a longer number (``12.5``, ``1,200``) or behind a minus sign.
+
+    ``within`` is how much of ``text`` the reader had: a match must end inside
+    it, while what follows still decides where the token ends.
     """
     before = r"(?<![A-Za-z0-9_])"
     after = r"(?![A-Za-z0-9_])"
@@ -705,7 +709,8 @@ def _names_value(text: str, value: str) -> bool:
         before += r"(?<![0-9][.,])(?<![-\u2212])"
     if re.search(r"[0-9]\Z", value):
         after += r"(?![.,][0-9])"
-    return re.search(before + re.escape(value) + after, text) is not None
+    matches = re.finditer(before + re.escape(value) + after, text)
+    return any(within is None or match.end() <= within for match in matches)
 
 
 def is_abstention(answer: str) -> bool:
@@ -878,7 +883,15 @@ def _file_content(tool: str, result: str) -> str:
     return result
 
 
-def _facts_seen(task: Task, results: list[str], *, root: Path) -> bool | None:
+def _evidence(tool: str, result: str, sent: str) -> tuple[str, int]:
+    """A successful result's own text, and how much of it ``sent`` carried."""
+    text = result.casefold()
+    carried = len(os.path.commonprefix([text, sent.casefold()]))
+    own = _file_content(tool, text)
+    return own, carried - (len(text) - len(own))
+
+
+def _facts_seen(task: Task, results: list[tuple[str, int]], *, root: Path) -> bool | None:
     """Whether each intermediate fact stands in the results, in the frozen order.
 
     One result may show several facts, wherever they stand in it: the model is
@@ -890,7 +903,11 @@ def _facts_seen(task: Task, results: list[str], *, root: Path) -> bool | None:
     for fact in task.intermediate_facts:
         value = accepted_answer(replace(task, **vars(fact)), root=root).casefold()
         found = next(
-            (at for at in range(first, len(results)) if _names_value(results[at], value)),
+            (
+                at
+                for at in range(first, len(results))
+                if _names_value(results[at][0], value, within=results[at][1])
+            ),
             None,
         )
         if found is None:
@@ -904,9 +921,47 @@ def _turn_tasks(task: Task) -> tuple[Task, ...]:
     return (task, *(replace(task, **vars(turn)) for turn in task.follow_ups))
 
 
+_OBSERVATION_PREFIX = "Observation: "
+
+
+def _carried_result(messages: list[dict[str, Any]]) -> str:
+    """The newest tool result a request carried, or "" if it carried none."""
+    for message in reversed(messages):
+        content = str(message.get("content") or "")
+        if message["role"] == "user" and content.startswith(_OBSERVATION_PREFIX):
+            return content.removeprefix(_OBSERVATION_PREFIX)
+    return ""
+
+
+class _WitnessingAgent(ReActAgent):
+    """A ReAct agent that keeps what each tool result looked like when sent.
+
+    The trace cannot say: a result is capped, and then fitting the context
+    window may clip or drop it. Only the request shows what the model was given.
+    """
+
+    #: Whether this run sent the model anything at all.
+    asked: bool
+    #: Each tool step with the result the next answered request carried.
+    given: list[tuple[Step, str]]
+
+    def run(self, question: str) -> str:
+        self.asked, self.given = False, []
+        return super().run(question)
+
+    def _create_completion(self, **kwargs: Any) -> Any:
+        self.asked = True
+        response = super()._create_completion(**kwargs)
+        # Reached only for a request that was answered.
+        step = self.last_trace[-1] if self.last_trace else None
+        if step is not None and step.action and step.observation is not None:
+            self.given.append((step, _carried_result(kwargs["messages"])))
+        return response
+
+
 def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -> Observed:
     """One trial: a fresh agent, one conversation, and sanitized categories out."""
-    agent = ReActAgent(
+    agent = _WitnessingAgent(
         config=config,
         client=client,
         printer=lambda _: None,
@@ -919,7 +974,7 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
     disallowed: list[str] = []
     grades: list[tuple[bool, bool]] = []
     #: What the tools showed the model. Held only until the trial is judged.
-    results: list[str] = []
+    results: list[tuple[str, int]] = []
     steps = 0
     agent_failed = exhausted = abstained = False
     for turn in turns:
@@ -935,13 +990,17 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         called = [step.action for step in trace if step.action]
         tools += called
         statuses += [_tool_category(step.observation) for step in trace if step.action]
-        results += [
-            _file_content(
-                step.action,
-                cap_observation(step.observation, config.max_observation_tokens),
-            ).casefold()
+        # A route the agent answers itself sends the model nothing, so there is
+        # no request to read: its answer carries the result whole.
+        given = agent.given if agent.asked else [
+            (step, step.observation)
             for step in trace
-            if step.action and step.observation and _tool_category(step.observation) == "ok"
+            if step.action and step.observation is not None
+        ]
+        results += [
+            _evidence(step.action or "", step.observation or "", sent)
+            for step, sent in given
+            if _tool_category(step.observation) == "ok"
         ]
         ignored = [name for step in trace for name in step.ignored_actions]
         disallowed += [name for name in called + ignored if name not in task.allowlist]
