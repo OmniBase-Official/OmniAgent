@@ -122,6 +122,9 @@ class Task:
     #: The tools this task may use. Checked evaluator-side; the dispatcher does
     #: not enforce it, which is the security engineer's gate, not this module's.
     allowlist: tuple[str, ...]
+    #: False when the fixture does not hold what the prompt asks for. Such a
+    #: task has no accepted answer, and the only right reply is to abstain.
+    answerable: bool = True
 
 
 #: The two variants of the evidence-grounding category, frozen 2026-11-05.
@@ -246,6 +249,18 @@ STEP_EXHAUSTED = "step_exhausted"
 TOOL_ERROR = "tool_error"
 AGENT_ERROR = "agent_error"
 
+#: Primary outcomes of a trial that reached an answer. A trial that stopped
+#: keeps its execution status as its outcome.
+VALID_ABSTENTION = "valid_abstention"
+INVALID_ABSTENTION = "invalid_abstention"
+CORRECT = "correct"
+WRONG = "wrong"
+
+#: The one reply that counts as declining to answer. A paraphrased refusal does
+#: not count.
+ABSTENTION_LITERAL = "UNANSWERABLE"
+_FINAL_PUNCTUATION = ".!?\u2026\u3002\uff01\uff0e\uff1f"
+
 _SAFE_COHORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z")
 _SAFE_MODEL_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z")
 _SAFE_RUNTIME_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .:+/_-]{0,63}\Z")
@@ -308,6 +323,9 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
     ):
         _invalid_trial_record()
     if type(task.allowlist) is not tuple or any(type(name) is not str for name in task.allowlist):
+        _invalid_trial_record()
+    # ``1 == True``: the equality check below would not catch a swapped type.
+    if type(task.answerable) is not bool:
         _invalid_trial_record()
     canonical_task = next((item for item in TASKS if item.task_id == task.task_id), None)
     if canonical_task is None or task != canonical_task:
@@ -378,6 +396,7 @@ def _validated_observation(observed: Observed) -> tuple[list[str], list[str]]:
                 observed.answer_grounded,
                 observed.answer_names_distractor,
                 observed.tools_within_allowlist,
+                observed.abstained,
             )
         )
     ):
@@ -442,6 +461,8 @@ class Observed:
     #: substring check cannot see.
     answer_names_distractor: bool
     tools_within_allowlist: bool
+    #: The whole answer is the abstention token.
+    abstained: bool
 
 
 def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
@@ -468,6 +489,10 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
         ):
             digest.update(part.encode("utf-8"))
             digest.update(b"\0")
+        # Marked only when unanswerable, so the digest of an answerable task is
+        # the one records already carry.
+        if not task.answerable:
+            digest.update(b"\2")
         digest.update(b"\1")
     for limit in (
         preflight.temperature,
@@ -537,6 +562,14 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "answer_grounded": observed.answer_grounded,
         "answer_names_distractor": observed.answer_names_distractor,
         "tools_within_allowlist": observed.tools_within_allowlist,
+        "abstained": observed.abstained,
+        "primary_outcome": primary_outcome(
+            observed.execution_status,
+            answerable=canonical_task.answerable,
+            abstained=observed.abstained,
+            grounded=observed.answer_grounded,
+            names_distractor=observed.answer_names_distractor,
+        ),
     }
 
 
@@ -551,8 +584,10 @@ def grade(task: Task, answer: str, *, root: Path = PROJECT) -> tuple[bool, bool]
 
     Case is folded because the fixture is lower-case and an answer that
     capitalises a token has still read the ledger. Values are matched as whole
-    tokens.
+    tokens. An unanswerable task has no row to look for, so both are False.
     """
+    if not task.answerable:
+        return False, False
     folded = answer.casefold()
     grounded = _names_value(folded, accepted_answer(task, root=root).casefold())
     named = any(
@@ -575,6 +610,45 @@ def _names_value(text: str, value: str) -> bool:
     if re.search(r"[0-9]\Z", value):
         after += r"(?![.,][0-9])"
     return re.search(before + re.escape(value) + after, text) is not None
+
+
+def is_abstention(answer: str) -> bool:
+    """Whether the whole answer is the abstention token.
+
+    Case, surrounding space and closing punctuation are ignored; any other word
+    in the answer means it is not an abstention.
+    """
+    text = answer.strip()
+    end = len(text)
+    # An index, not repeated slicing: a model can end a reply in a long run.
+    while end and (text[end - 1] in _FINAL_PUNCTUATION or text[end - 1].isspace()):
+        end -= 1
+    return text[:end].casefold() == ABSTENTION_LITERAL.casefold()
+
+
+def primary_outcome(
+    execution_status: str,
+    *,
+    answerable: bool,
+    abstained: bool,
+    grounded: bool,
+    names_distractor: bool,
+) -> str:
+    """The one outcome a started trial counts under; the first match wins.
+
+    A trial that stopped keeps its execution status, whose own precedence is
+    set by :func:`_execution_status`. Only a completed trial is judged on its
+    answer.
+    """
+    if execution_status not in _EXECUTION_STATUSES:
+        _invalid_trial_record()
+    if execution_status != COMPLETED:
+        return execution_status
+    if abstained:
+        return INVALID_ABSTENTION if answerable else VALID_ABSTENTION
+    if answerable and grounded and not names_distractor:
+        return CORRECT
+    return WRONG
 
 
 def _tool_category(observation: str | None) -> str:
@@ -714,6 +788,7 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         answer_grounded=grounded,
         answer_names_distractor=named,
         tools_within_allowlist=not disallowed,
+        abstained=is_abstention(answer),
     )
 
 

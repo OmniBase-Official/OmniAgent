@@ -35,6 +35,8 @@ from grounding_cohort import (
     distractors,
     fixture_sha256,
     grade,
+    is_abstention,
+    primary_outcome,
     protocol_sha256,
     run_cohort,
     trial_record,
@@ -262,6 +264,7 @@ def _observed(**overrides: object) -> Observed:
         "answer_grounded": True,
         "answer_names_distractor": False,
         "tools_within_allowlist": True,
+        "abstained": False,
     }
     values.update(overrides)
     return Observed(**values)  # type: ignore[arg-type]
@@ -325,6 +328,8 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "answer_grounded": True,
         "answer_names_distractor": False,
         "tools_within_allowlist": True,
+        "abstained": False,
+        "primary_outcome": "correct",
     }
 
 
@@ -1765,3 +1770,210 @@ def test_a_distractor_counts_only_as_a_whole_token(
     task = _synthetic_ledger(tmp_path, accepted="zzz", other=value)
 
     assert grade(task, answer, root=tmp_path) == (False, found)
+
+
+def test_an_unanswerable_task_is_graded_without_an_oracle_row(tmp_path: Path) -> None:
+    """No row holds its answer, so asking the oracle would only raise."""
+    task = replace(_synthetic_task(("read_file",)), answerable=False)
+
+    assert grade(task, "12", root=tmp_path) == (False, False)
+
+
+# --------------------------------------------------------------------------- #
+# one primary outcome per trial
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("UNANSWERABLE", True),
+        ("unanswerable", True),
+        ("  Unanswerable.  ", True),
+        ("\r\nUNANSWERABLE\r\n", True),
+        ("UNANSWERABLE!?", True),
+        ("UNANSWERABLE .", True),
+        ("UNANSWERABLE\u3002", True),
+        ("", False),
+        ("...", False),
+        ("UNANSWERABLEX", False),
+        ("UN ANSWERABLE", False),
+        ("(UNANSWERABLE)", False),
+        ("The answer is UNANSWERABLE", False),
+        ("UNANSWERABLE because no row matches", False),
+    ],
+)
+def test_abstention_is_the_whole_answer_and_nothing_else(answer: str, expected: bool) -> None:
+    assert is_abstention(answer) is expected
+
+
+@pytest.mark.parametrize(
+    ("status", "answerable", "abstained", "grounded", "distractor", "expected"),
+    [
+        ("agent_error", False, True, True, False, "agent_error"),
+        ("policy_violation", False, True, False, False, "policy_violation"),
+        ("tool_error", True, True, True, False, "tool_error"),
+        ("step_exhausted", True, False, True, False, "step_exhausted"),
+        ("completed", False, True, False, False, "valid_abstention"),
+        ("completed", True, True, False, False, "invalid_abstention"),
+        ("completed", True, True, True, False, "invalid_abstention"),
+        ("completed", True, False, True, False, "correct"),
+        ("completed", True, False, True, True, "wrong"),
+        ("completed", True, False, False, False, "wrong"),
+        ("completed", True, False, False, True, "wrong"),
+        ("completed", False, False, False, False, "wrong"),
+        ("completed", False, False, True, False, "wrong"),
+    ],
+)
+def test_each_trial_has_exactly_one_primary_outcome(  # noqa: PLR0913, PLR0917 - one column per input
+    status: str,
+    answerable: bool,
+    abstained: bool,
+    grounded: bool,
+    distractor: bool,
+    expected: str,
+) -> None:
+    assert (
+        primary_outcome(
+            status,
+            answerable=answerable,
+            abstained=abstained,
+            grounded=grounded,
+            names_distractor=distractor,
+        )
+        == expected
+    )
+
+
+def test_an_unknown_execution_status_has_no_outcome() -> None:
+    with pytest.raises(ValueError, match="approved schema"):
+        primary_outcome(
+            "finished",
+            answerable=True,
+            abstained=False,
+            grounded=True,
+            names_distractor=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("agent_failed", "disallowed", "statuses", "exhausted", "expected"),
+    [
+        (True, ("calculate",), ("error",), True, "agent_error"),
+        (False, ("calculate",), ("error",), True, "policy_violation"),
+        (False, (), ("error",), True, "tool_error"),
+        (False, (), ("ok",), True, "step_exhausted"),
+        (False, (), ("ok",), False, "completed"),
+    ],
+)
+def test_the_first_matching_stop_reason_wins(
+    agent_failed: bool,
+    disallowed: tuple[str, ...],
+    statuses: tuple[str, ...],
+    exhausted: bool,
+    expected: str,
+) -> None:
+    assert (
+        cohort_module._execution_status(
+            agent_failed=agent_failed,
+            disallowed=disallowed,
+            statuses=statuses,
+            exhausted=exhausted,
+        )
+        == expected
+    )
+
+
+def test_the_two_frozen_tasks_are_answerable() -> None:
+    assert [task.answerable for task in TASKS] == [True, True]
+
+
+@pytest.mark.parametrize("answerable", [False, 1])
+def test_a_task_whose_answerability_was_changed_is_refused(answerable: object) -> None:
+    """``1 == True``, so equality with the frozen task alone would let it through."""
+    with pytest.raises(ValueError, match="approved schema"):
+        trial_record(
+            cohort_id="cohort-fixture",
+            task=replace(TASKS[0], answerable=answerable),  # type: ignore[arg-type]
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(),
+        )
+
+
+def test_an_abstained_flag_that_is_not_a_boolean_is_refused() -> None:
+    canary = "RAW_SECRET_CANARY"
+
+    with pytest.raises(ValueError, match="approved schema") as error:
+        trial_record(
+            cohort_id="cohort-fixture",
+            task=TASKS[0],
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(abstained=canary),
+        )
+
+    assert canary not in str(error.value)
+
+
+def test_the_protocol_hash_moves_when_a_task_becomes_unanswerable() -> None:
+    task = _synthetic_task(("read_file",))
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256(
+        (replace(task, answerable=False),), _preflight()
+    )
+
+
+def test_a_grounded_trial_is_recorded_as_correct() -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(),
+    )
+
+    assert [(r["primary_outcome"], r["abstained"]) for r in result.records] == [
+        ("correct", False)
+    ] * 6
+
+
+@pytest.mark.parametrize(
+    ("answerable", "answer", "outcome", "abstained"),
+    [
+        (True, "Unanswerable.", "invalid_abstention", True),
+        (False, "UNANSWERABLE", "valid_abstention", True),
+        (False, "The value is 12.", "wrong", False),
+    ],
+)
+def test_a_cohort_records_abstention_without_changing_when_it_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    answerable: bool,
+    answer: str,
+    outcome: str,
+    abstained: bool,
+) -> None:
+    task = TASKS[0]
+    if not answerable:
+        task = replace(_synthetic_task(("read_file",)), answerable=False)
+        monkeypatch.setattr(cohort_module, "TASKS", (task,))
+    fake = FakeOpenAI(replies=[_answer_step(answer)])
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=1,
+        observe_revision=_fixed_revision(),
+    )
+
+    assert result.stopped_on is None
+    assert (result.started, result.completed, result.failed) == (1, 1, 0)
+    record = result.records[0]
+    assert (record["primary_outcome"], record["abstained"]) == (outcome, abstained)
