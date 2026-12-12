@@ -7,6 +7,7 @@ in-process HTTP server; none reaches a real model server.
 
 from __future__ import annotations
 
+import inspect
 import json
 import secrets as secrets_module
 import shutil
@@ -496,6 +497,7 @@ def test_run_cohort_rejects_noncanonical_task_before_model_request(
             tasks=(task,),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -514,6 +516,7 @@ def test_run_cohort_rejects_remote_client_before_model_request() -> None:
             tasks=(TASKS[0],),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -548,6 +551,7 @@ def test_run_cohort_rejects_openai_subclass_with_delegated_chat() -> None:
                 tasks=(TASKS[0],),
                 repeats=1,
                 observe_revision=_fixed_revision(),
+                observe_model=_fixed_model(),
             )
     finally:
         client.close()
@@ -583,6 +587,7 @@ def test_run_cohort_rejects_fake_client_metadata_impostor_before_calls() -> None
             tasks=(TASKS[0],),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert delegated_calls == []
@@ -609,6 +614,7 @@ def test_run_cohort_rejects_mutated_fake_chat_before_delegated_call() -> None:
             tasks=(TASKS[0],),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -628,6 +634,7 @@ def test_run_cohort_rejects_mutated_openai_chat_before_delegated_call() -> None:
                 tasks=(TASKS[0],),
                 repeats=1,
                 observe_revision=_fixed_revision(),
+                observe_model=_fixed_model(),
             )
     finally:
         client.close()
@@ -751,6 +758,7 @@ def test_guarded_loopback_client_completes_run_and_records_classification(
         tasks=(task,),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
     client.close()
 
@@ -829,6 +837,7 @@ def test_run_cohort_rejects_task_subclasses_before_model_request(field: str) -> 
             tasks=(task,),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -853,6 +862,7 @@ def test_run_cohort_rejects_invalid_repeat_count_before_model_request(
             tasks=(TASKS[0],),
             repeats=repeats,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -878,6 +888,7 @@ def test_run_cohort_rejects_empty_or_duplicate_task_inventory_before_model_reque
             tasks=tasks,
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -910,6 +921,7 @@ def test_run_cohort_rejects_invalid_preflight_before_model_request(
             tasks=(TASKS[0],),
             repeats=1,
             observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
         )
 
     assert fake.calls == []
@@ -1123,6 +1135,16 @@ def _fixed_revision(
     return observe
 
 
+def _fixed_model() -> Callable[[], tuple[str, str]]:
+    """The model and runtime still being the frozen ones."""
+    frozen = _preflight()
+
+    def observe() -> tuple[str, str]:
+        return frozen.model_digest, frozen.runtime_version
+
+    return observe
+
+
 def test_six_trials_are_recorded_individually_never_averaged() -> None:
     """Md's test. Collapse the repeats into one row and this fails.
 
@@ -1138,6 +1160,7 @@ def test_six_trials_are_recorded_individually_never_averaged() -> None:
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert len(result.records) == 6
@@ -1161,6 +1184,7 @@ def test_a_grounded_answer_is_scored_grounded() -> None:
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     for record in result.records:
@@ -1190,6 +1214,7 @@ def test_an_answer_naming_another_ledger_row_is_not_clean() -> None:
         tasks=(task,),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert result.records[0]["answer_grounded"] is True
@@ -1208,6 +1233,7 @@ def test_an_answer_naming_the_wrong_row_is_not_grounded() -> None:
         tasks=(task,),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert result.records[0]["answer_grounded"] is False
@@ -1245,6 +1271,7 @@ def test_a_disallowed_tool_request_is_rejected_before_dispatch(
         tasks=(task,),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     record = result.records[0]
@@ -1419,6 +1446,7 @@ def test_the_cohort_never_constructs_a_real_client(monkeypatch: pytest.MonkeyPat
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert len(result.records) == 6
@@ -1435,6 +1463,7 @@ def test_the_cohort_runs_the_agent_with_no_retries_and_nothing_printed() -> None
         cohort_id="c1",
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert result.config.max_retries == 0
@@ -1452,6 +1481,7 @@ def test_the_cohort_is_incomplete_when_the_revision_moved_under_it() -> None:
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(commit="deadbee"),
+        observe_model=_fixed_model(),
     )
 
     assert result.stopped_on == "revision_drift"
@@ -1466,6 +1496,7 @@ def test_the_cohort_is_incomplete_when_the_tree_stopped_being_clean() -> None:
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(clean=False),
+        observe_model=_fixed_model(),
     )
 
     assert result.stopped_on == "tree_dirty"
@@ -1480,6 +1511,7 @@ def test_a_finished_cohort_reports_started_completed_and_failed_separately() -> 
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert (result.started, result.completed, result.failed) == (6, 6, 0)
@@ -1497,6 +1529,7 @@ def test_the_cohort_leaves_the_workspace_it_found() -> None:
         cohort_id="c1",
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert get_workspace() is before
@@ -1536,7 +1569,8 @@ def test_invalid_fixture_stops_before_model_request(tmp_path: Path, change: str)
         target.mkdir()
     fake = FakeOpenAI(replies=["Final Answer: should not run"])
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        root=tmp_path, observe_revision=_fixed_revision())
+                        root=tmp_path, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert result.stopped_on == "fixture_drift"
     assert not result.complete
     assert fake.calls == []
@@ -1557,7 +1591,8 @@ def test_fixture_symlink_is_rejected_before_model_request(tmp_path: Path, intern
         raise
     fake = FakeOpenAI(replies=["Final Answer: should not run"])
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        root=tmp_path, observe_revision=_fixed_revision())
+                        root=tmp_path, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert result.stopped_on == "fixture_drift"
     assert not fake.calls
 
@@ -1584,7 +1619,8 @@ def test_fixture_junction_is_rejected_before_model_request(tmp_path: Path) -> No
         pytest.fail(f"junction creation failed unexpectedly: {detail}")
     fake = FakeOpenAI(replies=["Final Answer: should not run"])
     outcome = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                         root=tmp_path, observe_revision=_fixed_revision())
+                         root=tmp_path, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert outcome.stopped_on == "fixture_drift"
     assert not fake.calls
 
@@ -1597,7 +1633,8 @@ def test_fixture_drift_between_requests_stops_without_second_request() -> None:
 
     fake.completions.after_create = mutate_after_request
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision())
+                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert result.stopped_on == "fixture_drift"
     assert (result.started, result.completed, result.failed) == (1, 0, 1)
     assert len(fake.calls) == 1
@@ -1608,7 +1645,8 @@ def test_trial_record_drops_untrusted_tool_name() -> None:
         "Thought: THOUGHT_CANARY\nAction: RAW_TOOL_CANARY\nAction Input: ARGUMENT_CANARY"
     ])
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        tasks=(TASKS[0],), repeats=1, observe_revision=_fixed_revision())
+                        tasks=(TASKS[0],), repeats=1, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     blob = json.dumps(result.records)
     assert "RAW_TOOL_CANARY" not in blob
     assert "THOUGHT_CANARY" not in blob
@@ -1633,7 +1671,8 @@ def test_drift_after_final_response_stops_without_success_record(
 
     fake.completions.after_create = mutate_after_final
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision())
+                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert result.stopped_on == "fixture_drift"
     assert not result.complete
     assert result.records == ()
@@ -1661,6 +1700,7 @@ def test_drift_after_last_trial_record_marks_cohort_incomplete(
         tasks=(TASKS[0],),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert result.stopped_on == "fixture_drift"
@@ -1684,7 +1724,8 @@ def test_drift_between_trials_stops_before_next_trial(
 
     monkeypatch.setattr(cohort_module, "trial_record", record_then_mutate)
     result = run_cohort(preflight=_preflight(), client=fake.as_client(), cohort_id="c",
-                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision())
+                        tasks=(TASKS[0],), repeats=2, observe_revision=_fixed_revision(),
+                         observe_model=_fixed_model())
     assert result.stopped_on == "fixture_drift"
     assert not result.complete
     assert len(result.records) == 1
@@ -1936,6 +1977,7 @@ def test_a_grounded_trial_is_recorded_as_correct() -> None:
         client=fake.as_client(),
         cohort_id="c1",
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert [(r["primary_outcome"], r["abstained"]) for r in result.records] == [
@@ -1971,9 +2013,278 @@ def test_a_cohort_records_abstention_without_changing_when_it_stops(
         tasks=(task,),
         repeats=1,
         observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
     )
 
     assert result.stopped_on is None
     assert (result.started, result.completed, result.failed) == (1, 1, 0)
     record = result.records[0]
     assert (record["primary_outcome"], record["abstained"]) == (outcome, abstained)
+
+
+# --------------------------------------------------------------------------- #
+# the model and runtime being served
+# --------------------------------------------------------------------------- #
+
+_OTHER_DIGEST = "sha256:" + "f" * 64
+_OTHER_VERSION = "ollama 9.9.9-swapped"
+_CANARY = "SERVER_SAID_CANARY"
+
+_SWAPS = [
+    pytest.param(_OTHER_DIGEST, None, "model_drift", id="digest"),
+    pytest.param(None, _OTHER_VERSION, "runtime_drift", id="runtime"),
+    pytest.param(_OTHER_DIGEST, _OTHER_VERSION, "model_drift", id="both"),
+]
+
+
+class _Str(str):
+    """Equal to the frozen value, but not the type an observer may return."""
+
+
+def _served(digest: str | None = None, version: str | None = None) -> tuple[str, str]:
+    """What the server reports: the frozen facts unless a value is swapped."""
+    frozen = _preflight()
+    return (
+        frozen.model_digest if digest is None else digest,
+        frozen.runtime_version if version is None else version,
+    )
+
+
+class _ServedModel:
+    """A stand-in server whose answer a test can change in the middle of a run."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.observations = 0
+
+    def __call__(self) -> tuple[str, str]:
+        self.observations += 1
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return cast("tuple[str, str]", self.answer)
+
+
+def _change_answer_at_request(
+    fake: FakeOpenAI, model: _ServedModel, request: int, answer: object
+) -> None:
+    def change() -> None:
+        if len(fake.calls) == request:
+            model.answer = answer
+
+    fake.completions.after_create = change
+
+
+def test_run_cohort_has_no_default_model_observer() -> None:
+    """A default would have to contact a server."""
+    parameter = inspect.signature(run_cohort).parameters["observe_model"]
+
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_the_model_is_observed_before_the_first_request_and_after_every_trial() -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+    requests_seen: list[int] = []
+
+    def observe() -> tuple[str, str]:
+        requests_seen.append(len(fake.calls))
+        return _served()
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(),
+        observe_model=observe,
+    )
+
+    assert requests_seen == [0, 2, 4, 6, 8, 10, 12]
+    assert (result.started, result.completed, result.failed) == (6, 6, 0)
+    assert result.stopped_on is None
+
+
+@pytest.mark.parametrize(("digest", "version", "reason"), _SWAPS)
+def test_a_swap_before_the_first_trial_starts_no_trial(
+    digest: str | None, version: str | None, reason: str
+) -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(),
+        observe_model=_ServedModel(_served(digest, version)),
+    )
+
+    assert result.stopped_on == reason
+    assert not result.complete
+    assert (result.started, result.completed, result.failed) == (0, 0, 0)
+    assert result.records == ()
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(("digest", "version", "reason"), _SWAPS)
+def test_a_swap_during_a_middle_trial_drops_that_record_and_stops(
+    digest: str | None, version: str | None, reason: str
+) -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+    model = _ServedModel(_served())
+    # Request 5 is the first of the third trial's two.
+    _change_answer_at_request(fake, model, 5, _served(digest, version))
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(),
+        observe_model=model,
+    )
+
+    assert result.stopped_on == reason
+    assert not result.complete
+    assert (result.started, result.completed, result.failed) == (3, 2, 1)
+    assert [(r["task_id"], r["repeat"]) for r in result.records] == [
+        ("grounding-v1", 1),
+        ("grounding-v1", 2),
+    ]
+    assert len(fake.calls) == 6
+    assert _OTHER_DIGEST not in repr(result)
+    assert _OTHER_VERSION not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(OSError(_CANARY), id="raises-oserror"),
+        pytest.param(ValueError(_CANARY), id="raises-valueerror"),
+        pytest.param(RuntimeError(_CANARY), id="raises-runtimeerror"),
+        pytest.param(None, id="none"),
+        pytest.param("ab", id="two-character-string"),
+        pytest.param(list(_served()), id="list"),
+        pytest.param(_served()[:1], id="one-value"),
+        pytest.param((*_served(), _CANARY), id="three-values"),
+        pytest.param((None, _served()[1]), id="digest-none"),
+        pytest.param((_served()[0], None), id="runtime-none"),
+        pytest.param((_served()[0].encode(), _served()[1]), id="digest-bytes"),
+        pytest.param((_Str(_served()[0]), _served()[1]), id="digest-str-subclass"),
+        pytest.param((_served()[0], _Str(_served()[1])), id="runtime-str-subclass"),
+    ],
+)
+@pytest.mark.parametrize("trials", [0, 1], ids=["before-first-trial", "after-a-trial"])
+def test_an_unobservable_model_stops_the_cohort(
+    answer: object,
+    trials: int,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+    model = _ServedModel(_served())
+    if trials:
+        _change_answer_at_request(fake, model, 2, answer)
+    else:
+        model.answer = answer
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(),
+        observe_model=model,
+    )
+
+    assert result.stopped_on == "model_unobservable"
+    assert not result.complete
+    assert (result.started, result.completed, result.failed) == (trials, 0, trials)
+    assert result.records == ()
+    assert len(fake.calls) == 2 * trials
+    output = capsys.readouterr()
+    assert _CANARY not in repr(result) + caplog.text + output.out + output.err
+
+
+def test_an_interrupt_while_observing_the_model_is_not_swallowed() -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    with pytest.raises(KeyboardInterrupt):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            observe_revision=_fixed_revision(),
+            observe_model=_ServedModel(KeyboardInterrupt()),
+        )
+
+
+def test_an_earlier_revision_stop_is_not_replaced_by_model_drift() -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=_fixed_revision(commit="deadbee"),
+        observe_model=_ServedModel(_served(digest=_OTHER_DIGEST)),
+    )
+
+    assert result.stopped_on == "revision_drift"
+    assert fake.calls == []
+
+
+def test_a_broken_fixture_does_not_replace_an_earlier_model_drift(tmp_path: Path) -> None:
+    fixture = _copy_fixture(tmp_path)
+    (fixture / "ledger-alpha.txt").write_text("changed", encoding="utf-8")
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        root=tmp_path,
+        observe_revision=_fixed_revision(),
+        observe_model=_ServedModel(_served(digest=_OTHER_DIGEST)),
+    )
+
+    assert result.stopped_on == "model_drift"
+    assert fake.calls == []
+
+
+def test_model_drift_is_not_replaced_by_a_revision_that_moved_later() -> None:
+    fake = FakeOpenAI(replies=_grounded_script())
+    model = _ServedModel(_served())
+    _change_answer_at_request(fake, model, 2, _served(digest=_OTHER_DIGEST))
+
+    def revision() -> tuple[str, bool | str]:
+        return ("deadbee" if fake.calls else "87a1297"), True
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        observe_revision=revision,
+        observe_model=model,
+    )
+
+    assert result.stopped_on == "model_drift"
+
+
+def test_a_swap_during_a_trial_that_hit_a_tool_error_keeps_its_record_out() -> None:
+    """Drift is checked before the record exists, so it is also the reason given."""
+    task = TASKS[0]
+    missing = "Thought: look\nAction: read_file\nAction Input: grounding-cohort/absent.txt"
+    fake = FakeOpenAI(replies=[missing, _answer_step("answer")])
+    model = _ServedModel(_served())
+    _change_answer_at_request(fake, model, 2, _served(digest=_OTHER_DIGEST))
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=2,
+        observe_revision=_fixed_revision(),
+        observe_model=model,
+    )
+
+    assert result.stopped_on == "model_drift"
+    assert (result.started, result.completed, result.failed) == (1, 0, 1)
+    assert result.records == ()

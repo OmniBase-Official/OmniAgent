@@ -276,6 +276,8 @@ _MAX_STEPS = 64
 _MAX_TIMEOUT_SECONDS = 3600.0
 _MAX_RECORDED_TOOLS = _MAX_STEPS + 1
 _MAX_TOOL_NAME_LENGTH = 128
+#: A model observation is the digest and the runtime version.
+_SERVED_VALUES = 2
 _ACTIVE_RECORD_KEY: ContextVar[bytes | None] = ContextVar(
     "active_evaluation_record_key", default=None
 )
@@ -715,6 +717,34 @@ def _revision_mismatch(preflight: Preflight, observed: tuple[str, bool | str]) -
     return None
 
 
+def _model_mismatch(
+    preflight: Preflight, observe_model: Callable[[], tuple[str, str]]
+) -> str | None:
+    """Why the model or runtime being served is not the frozen one, or None if it is.
+
+    An observer that raises, or answers anything but two plain strings, fails
+    closed. Every reason is a fixed word: neither what was observed nor the
+    exception text leaves this function.
+    """
+    try:
+        observed: object = observe_model()
+    except Exception:  # noqa: BLE001 - whatever went wrong, the model is unconfirmed
+        return "model_unobservable"
+    # Exact types: a ``str`` subclass can answer ``==`` however it likes.
+    if (
+        type(observed) is not tuple
+        or len(observed) != _SERVED_VALUES
+        or any(type(value) is not str for value in observed)
+    ):
+        return "model_unobservable"
+    digest, runtime_version = observed
+    if digest != preflight.model_digest:
+        return "model_drift"
+    if runtime_version != preflight.runtime_version:
+        return "runtime_drift"
+    return None
+
+
 def _execution_status(
     *,
     agent_failed: bool,
@@ -822,6 +852,7 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
     preflight: Preflight,
     client: OpenAI,
     cohort_id: str,
+    observe_model: Callable[[], tuple[str, str]],
     tasks: tuple[Task, ...] = TASKS,
     repeats: int = 3,
     root: Path = PROJECT,
@@ -834,6 +865,11 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
     invocation can start a cohort. No cohort is authorized by anything yet --
     six security gates, a frozen threshold and an owner decision come first --
     and nothing here is a command-line entry point for that reason.
+
+    ``observe_model`` returns ``(model_digest, runtime_version)`` as served now
+    and has no default for the same reason. It is asked before the first request
+    and after every trial; a trial that ends with a changed or unconfirmed model
+    gets no record. A swap undone again within one trial goes unseen.
 
     Nothing is written to disk. The records are returned for the caller to
     persist where the contract permits, which is outside the repository under a
@@ -858,7 +894,9 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
         max_retries=preflight.max_retries,
     )
     records: list[dict[str, object]] = []
-    stopped_on = _revision_mismatch(preflight, observe_revision())
+    stopped_on = _revision_mismatch(preflight, observe_revision()) or _model_mismatch(
+        preflight, observe_model
+    )
 
     previous = get_workspace()
     started = 0
@@ -885,6 +923,9 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
                 started += 1
                 observed = _run_trial(task, config=config, client=client, root=staged_root)
                 verify_staged_fixture(staged_root)
+                stopped_on = _model_mismatch(preflight, observe_model)
+                if stopped_on is not None:
+                    break
                 records.append(
                     trial_record(
                         cohort_id=cohort_id,
@@ -909,7 +950,7 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
       except TrialRecordSchemaError:
         stopped_on = "invalid_trial_record"
       except (FixtureDriftError, OSError, ValueError, UnicodeError):
-        stopped_on = "fixture_drift"
+        stopped_on = stopped_on or "fixture_drift"
       finally:
         set_workspace(previous)
 
