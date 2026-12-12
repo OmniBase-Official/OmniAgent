@@ -3174,6 +3174,26 @@ def test_only_a_result_the_harness_sent_is_read_back_from_a_request() -> None:
     assert cohort_module._carried_result(messages) == "from the tool"
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "length"),
+    [
+        ("", "", 0),
+        ("", "abc", 0),
+        ("abc", "abc", 3),
+        ("abc", "ab", 2),
+        ("ab", "abc", 2),
+        ("abc", "xbc", 0),
+        ("abcbc", "abxbc", 2),
+        ("ab/cd", "ab/ce", 4),
+        ("\u0e01\U0001f600x", "\u0e01\U0001f600y", 2),
+    ],
+)
+def test_the_shared_opening_of_two_strings_is_counted_in_characters(
+    first: str, second: str, length: int
+) -> None:
+    assert cohort_module._shared_length(first, second) == length
+
+
 def test_a_task_without_intermediate_facts_has_no_verdict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

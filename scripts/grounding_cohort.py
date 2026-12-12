@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 import subprocess
@@ -883,10 +882,18 @@ def _file_content(tool: str, result: str) -> str:
     return result
 
 
+def _shared_length(first: str, second: str) -> int:
+    """How many characters the two strings open with alike."""
+    return next(
+        (at for at, (one, other) in enumerate(zip(first, second, strict=False)) if one != other),
+        min(len(first), len(second)),
+    )
+
+
 def _evidence(tool: str, result: str, sent: str) -> tuple[str, int]:
     """A successful result's own text, and how much of it ``sent`` carried."""
     text = result.casefold()
-    carried = len(os.path.commonprefix([text, sent.casefold()]))
+    carried = _shared_length(text, sent.casefold())
     own = _file_content(tool, text)
     return own, carried - (len(text) - len(own))
 
