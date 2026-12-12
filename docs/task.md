@@ -1176,3 +1176,5 @@ Scope assumed: the contract's first-use MVP (one user, own machine, read-only). 
 **For users:** console command and a real package (12 top-level modules); wheel install check in CI; real use on Linux; macOS.
 **Owner housekeeping:** test folders pm-cleaninstall gone and pm-tools-gitleaks gone; older `.scratch` folders; parked patch-approval branch.
 **RECORDED, not re-checked (propose to drop unless wanted):** SE briefs 41 and 35, `judge()` fix, `GIT_*` scrub, audit of `scale-security-hardening-20261113`, brief 60 B1b-d, `torch>=2.13.0`.
+
+- **Owner ruling 153 (2026-12-12, PM 05 chat): "A: pilot threshold (AIE)".** **Started** a fresh AI/ML session, "OmniAgent AIE 02: pilot threshold proposal" (`local_d2add28f-d4bc-4f32-9231-c1c9bc515c5c`): proposal only, no code, no model run, no sealed material; copy at `.scratch/aie-pilot/threshold-proposal.md`. **Waiting:** its report, then the owner's approval of the threshold.
