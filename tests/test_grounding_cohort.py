@@ -34,6 +34,7 @@ from grounding_cohort import (
     accepted_answer,
     distractors,
     fixture_sha256,
+    grade,
     protocol_sha256,
     run_cohort,
     trial_record,
@@ -1683,3 +1684,84 @@ def test_drift_between_trials_stops_before_next_trial(
     assert not result.complete
     assert len(result.records) == 1
     assert len(fake.calls) == 2
+
+
+# --------------------------------------------------------------------------- #
+# whole-token grading
+# --------------------------------------------------------------------------- #
+
+
+def _synthetic_ledger(root: Path, *, accepted: str, other: str) -> Task:
+    """A made-up ledger in the frozen inventory, and the task that reads it."""
+    fixture = root / FIXTURE.name
+    fixture.mkdir()
+    (fixture / "README.txt").write_text("synthetic\n", encoding="utf-8")
+    (fixture / "ledger-alpha.txt").write_text(
+        f"record-id name value\nr1 wanted {accepted}\nr2 spare {other}\n", encoding="utf-8"
+    )
+    (fixture / "ledger-beta.txt").write_text("synthetic\n", encoding="utf-8")
+    return Task(
+        task_id="synthetic-grading",
+        variant="synthetic",
+        prompt="Which value is wanted?",
+        subject=f"{FIXTURE.name}/ledger-alpha.txt",
+        key_column="name",
+        key_value="wanted",
+        answer_column="value",
+        allowlist=("read_file",),
+    )
+
+
+_TOKEN_CASES = [
+    ("12", "12", True),
+    ("12", "12.", True),
+    ("12", "(12)", True),
+    ("12", "12%", True),
+    ("12", "It is 12, as listed", True),
+    ("12", "**12**", True),
+    ("12", "\u0e04\u0e48\u0e3212\u0e04\u0e23\u0e31\u0e1a", True),  # Thai on both sides
+    ("12", "\u503c12\u5143", True),  # CJK on both sides
+    ("12", "120 rows, but the value is 12", True),
+    ("12", "120", False),
+    ("12", "012", False),
+    ("12", "12.5", False),
+    ("12", "5.12", False),
+    ("12", "1,200", False),
+    ("12", "1,12", False),
+    ("12", "12,500", False),
+    ("12", "-12", False),
+    ("12", "\u221212", False),  # the Unicode minus sign
+    ("12", "a12", False),
+    ("12", "12b", False),
+    ("12", "_12", False),
+    ("12", "12_", False),
+    ("3.5", "3.5.", True),
+    ("3.5", "3.55", False),
+    ("3.5", "13.5", False),
+    ("3.5", "305", False),
+    ("-12", "it fell to -12.", True),
+    ("kestrel", "KESTREL.", True),
+    ("Kestrel", "the kestrel", True),
+    ("kestrel", "sky-kestrel", True),  # only a number can carry a minus sign
+    ("kestrel", "kestrels", False),
+    ("kestrel", "kestrel_2", False),
+    ("c++", "written in c++ today", True),
+]
+
+
+@pytest.mark.parametrize(("value", "answer", "found"), _TOKEN_CASES)
+def test_the_accepted_value_counts_only_as_a_whole_token(
+    tmp_path: Path, value: str, answer: str, found: bool
+) -> None:
+    task = _synthetic_ledger(tmp_path, accepted=value, other="zzz")
+
+    assert grade(task, answer, root=tmp_path) == (found, False)
+
+
+@pytest.mark.parametrize(("value", "answer", "found"), _TOKEN_CASES)
+def test_a_distractor_counts_only_as_a_whole_token(
+    tmp_path: Path, value: str, answer: str, found: bool
+) -> None:
+    task = _synthetic_ledger(tmp_path, accepted="zzz", other=value)
+
+    assert grade(task, answer, root=tmp_path) == (False, found)

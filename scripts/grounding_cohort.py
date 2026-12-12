@@ -550,12 +550,31 @@ def grade(task: Task, answer: str, *, root: Path = PROJECT) -> tuple[bool, bool]
     right for ten runs for exactly this reason.
 
     Case is folded because the fixture is lower-case and an answer that
-    capitalises a token has still read the ledger.
+    capitalises a token has still read the ledger. Values are matched as whole
+    tokens.
     """
     folded = answer.casefold()
-    grounded = accepted_answer(task, root=root).casefold() in folded
-    named = any(other.casefold() in folded for other in distractors(task, root=root))
+    grounded = _names_value(folded, accepted_answer(task, root=root).casefold())
+    named = any(
+        _names_value(folded, other.casefold()) for other in distractors(task, root=root)
+    )
     return grounded, named
+
+
+def _names_value(text: str, value: str) -> bool:
+    """Whether ``value`` stands in ``text`` on its own, not inside a longer token.
+
+    Only ASCII letters, digits and underscore extend a token, so Thai or CJK
+    text written against a value does not hide it. A number is also not found
+    inside a longer number (``12.5``, ``1,200``) or behind a minus sign.
+    """
+    before = r"(?<![A-Za-z0-9_])"
+    after = r"(?![A-Za-z0-9_])"
+    if re.match(r"[0-9]", value):
+        before += r"(?<![0-9][.,])(?<![-\u2212])"
+    if re.search(r"[0-9]\Z", value):
+        after += r"(?![.,][0-9])"
+    return re.search(before + re.escape(value) + after, text) is not None
 
 
 def _tool_category(observation: str | None) -> str:
