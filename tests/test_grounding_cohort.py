@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,9 +29,13 @@ from grounding_cohort import (
     ARM,
     FIXTURE,
     TASKS,
+    CohortResult,
+    Lookup,
     Observed,
     Preflight,
     Task,
+    TrialRecordSchemaError,
+    Turn,
     _opaque_identifier,
     accepted_answer,
     distractors,
@@ -42,7 +47,7 @@ from grounding_cohort import (
     run_cohort,
     trial_record,
 )
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 import agent as agent_module
 import tools as tools_module
@@ -331,6 +336,8 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "tools_within_allowlist": True,
         "abstained": False,
         "primary_outcome": "correct",
+        "sequence_ok": None,
+        "intermediate_ok": None,
     }
 
 
@@ -2288,3 +2295,998 @@ def test_a_swap_during_a_trial_that_hit_a_tool_error_keeps_its_record_out() -> N
     assert result.stopped_on == "model_drift"
     assert (result.started, result.completed, result.failed) == (1, 0, 1)
     assert result.records == ()
+
+
+# --------------------------------------------------------------------------- #
+# multi-turn trials
+#
+# The tasks below are injected by replacing TASKS. Their values are picked from
+# the fixture by row position, so none is written down here.
+# --------------------------------------------------------------------------- #
+
+_ALPHA = "grounding-cohort/ledger-alpha.txt"
+#: The digest of the two frozen tasks before any of the multi-turn fields existed.
+_BASE_PROTOCOL_SHA256 = "85e84fb4999dd866a045740ffd12de5abf2b44ea26b415826a80a4a3835066b8"
+
+
+def _alpha_row(index: int) -> dict[str, str]:
+    return cohort_module._table(FIXTURE / "ledger-alpha.txt")[index]
+
+
+def _token(index: int) -> str:
+    return _alpha_row(index)["custodian-token"]
+
+
+def _token_lookup(index: int) -> dict[str, str]:
+    return {
+        "subject": _ALPHA,
+        "key_column": "record-id",
+        "key_value": _alpha_row(index)["record-id"],
+        "answer_column": "custodian-token",
+    }
+
+
+def _injected_task(follow_ups: int = 0) -> Task:
+    """Turn n asks about row n of the ledger."""
+    return Task(
+        task_id="synthetic-conversation",
+        variant="synthetic",
+        prompt="Question 0",
+        subject=_ALPHA,
+        key_column="record-id",
+        key_value=_alpha_row(0)["record-id"],
+        answer_column="custodian-token",
+        allowlist=("read_file",),
+        follow_ups=tuple(
+            Turn(prompt=f"Question {number}", **_token_lookup(number))
+            for number in range(1, follow_ups + 1)
+        ),
+    )
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch, task: Task) -> Task:
+    """Make an injected task the whole bank, as a local-only bank would be."""
+    monkeypatch.setattr(cohort_module, "TASKS", (task,))
+    return task
+
+
+def _cohort(
+    task: Task,
+    replies: list[str | Exception],
+    *,
+    repeats: int = 1,
+    **preflight: object,
+) -> tuple[CohortResult, FakeOpenAI]:
+    # The script may hold exceptions, which the fake raises.
+    fake = FakeOpenAI(replies=cast("list[str]", replies))
+    result = run_cohort(
+        preflight=_preflight(**preflight),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=repeats,
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+    )
+    return result, fake
+
+
+def _says(index: int) -> str:
+    return _answer_step(f"The value is {_token(index)}.")
+
+
+def _sent(fake: FakeOpenAI, request: int) -> list[tuple[str, str]]:
+    return [(m["role"], m["content"]) for m in fake.calls[request]["messages"]]
+
+
+def _model_gone() -> APIConnectionError:
+    return APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:11434/v1"))
+
+
+def test_the_frozen_tasks_keep_the_protocol_digest_they_had() -> None:
+    assert protocol_sha256(TASKS, _preflight()) == _BASE_PROTOCOL_SHA256
+
+
+def test_a_follow_up_is_sent_to_the_same_agent_with_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(
+        task,
+        [_read_step(task), _says(0), _says(1), _read_step(task), _says(0), _says(1)],
+        repeats=2,
+    )
+
+    assert result.stopped_on is None
+    assert (result.started, result.completed, len(result.records)) == (2, 2, 2)
+    follow_up = _sent(fake, 2)
+    assert follow_up[-1] == ("user", "Question 1")
+    assert follow_up[-3:-1] == [
+        ("user", "Question 0"),
+        ("assistant", f"Final Answer: The value is {_token(0)}."),
+    ]
+    # A new trial is a new agent: nothing of the first conversation is left.
+    assert [role for role, _ in _sent(fake, 3)] == ["system", "user"]
+    record = result.records[0]
+    assert record["primary_outcome"] == "correct"
+    assert record["answer_grounded"] is True
+    assert record["answer_names_distractor"] is False
+    assert record["tools"] == ["read_file"]
+    assert record["steps"] == 3
+
+
+def test_each_turn_is_graded_against_its_own_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_says(0), _says(0)])
+
+    record = result.records[0]
+    assert record["answer_grounded"] is False
+    assert record["answer_names_distractor"] is True
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("weak_turn", [0, 1, 2])
+def test_one_ungrounded_turn_makes_the_trial_ungrounded(
+    monkeypatch: pytest.MonkeyPatch, weak_turn: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+    replies: list[str | Exception] = [_says(0), _says(1), _says(2)]
+    replies[weak_turn] = _answer_step("I am not sure.")
+
+    result, fake = _cohort(task, replies)
+
+    assert len(fake.calls) == 3
+    record = result.records[0]
+    assert record["answer_grounded"] is False
+    assert record["answer_names_distractor"] is False
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_a_distractor_named_in_any_turn_counts(
+    monkeypatch: pytest.MonkeyPatch, turn: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [_says(0), _says(1)]
+    replies[turn] = _answer_step(f"It is {_token(turn)} or {_token(3)}.")
+
+    result, _ = _cohort(task, replies)
+
+    record = result.records[0]
+    assert record["answer_grounded"] is True
+    assert record["answer_names_distractor"] is True
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_an_abstention_in_any_turn_counts(monkeypatch: pytest.MonkeyPatch, turn: int) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [_says(0), _says(1)]
+    replies[turn] = _answer_step("UNANSWERABLE")
+
+    result, fake = _cohort(task, replies)
+
+    assert len(fake.calls) == 2
+    record = result.records[0]
+    assert record["abstained"] is True
+    assert record["answer_grounded"] is False
+    assert record["primary_outcome"] == "invalid_abstention"
+
+
+def test_an_agent_error_in_the_first_turn_sends_no_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+
+    result, fake = _cohort(task, [_model_gone(), _says(1), _says(2)])
+
+    assert len(fake.calls) == 1
+    assert result.stopped_on == "agent_error"
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["answer_grounded"] is False
+    assert record["steps"] == 0
+
+
+def test_an_agent_error_in_a_later_turn_keeps_what_ran_and_stops_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+
+    result, fake = _cohort(task, [_read_step(task), _says(0), _model_gone(), _says(2)])
+
+    assert len(fake.calls) == 3
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["tools"] == ["read_file"]
+    assert record["steps"] == 2
+    assert record["answer_grounded"] is False
+
+
+def test_step_exhaustion_in_a_later_turn_exhausts_the_trial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [
+        _read_step(task),
+        _says(0),
+        _read_step(task),
+        _read_step(task),
+        _says(1),
+    ]
+
+    result, fake = _cohort(task, replies, max_steps=2)
+
+    assert len(fake.calls) == 5
+    record = result.records[0]
+    assert record["execution_status"] == "step_exhausted"
+    assert record["primary_outcome"] == "step_exhausted"
+    assert record["answer_grounded"] is True
+    assert record["tools"] == ["read_file"] * 3
+    assert record["tool_status"] == ["ok"] * 3
+    assert record["steps"] == 5
+
+
+def test_each_turn_has_its_own_step_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four steps over two turns of two is within budget, not exhausted."""
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, _ = _cohort(
+        task, [_read_step(task), _says(0), _read_step(task), _says(1)], max_steps=2
+    )
+
+    assert result.records[0]["execution_status"] == "completed"
+    assert result.records[0]["steps"] == 4
+
+
+def test_a_later_turn_still_runs_after_an_exhausted_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(
+        task, [_read_step(task), _says(0), _says(1)], max_steps=1
+    )
+
+    assert len(fake.calls) == 3
+    assert result.records[0]["execution_status"] == "step_exhausted"
+    assert result.records[0]["answer_grounded"] is True
+
+
+def test_a_tool_error_in_an_earlier_turn_marks_the_whole_trial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    missing = "Thought: look\nAction: read_file\nAction Input: grounding-cohort/absent.txt"
+
+    result, fake = _cohort(task, [missing, _says(0), _read_step(task), _says(1)], repeats=2)
+
+    assert len(fake.calls) == 4
+    assert result.stopped_on == "tool_error"
+    record = result.records[0]
+    assert record["execution_status"] == "tool_error"
+    assert record["tool_status"] == ["error", "ok"]
+
+
+@pytest.mark.parametrize(
+    "violation",
+    [
+        "Thought: sum\nAction: calculate\nAction Input: 2+2",
+        "Action: rm_rf\nFinal Answer: done",
+    ],
+    ids=["dispatched", "ignored"],
+)
+def test_a_disallowed_request_sends_no_further_turn(
+    monkeypatch: pytest.MonkeyPatch, violation: str
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(task, [violation, _says(1)])
+
+    assert len(fake.calls) == 1
+    record = result.records[0]
+    assert record["execution_status"] == "policy_violation"
+    assert record["answer_grounded"] is False
+
+
+def test_a_turn_never_asked_is_not_grounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stopped turn answers correctly, so only the missing turn can fail it.
+
+    Only an ignored request can do that: a dispatched one ends the turn with no
+    answer.
+    """
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    stopped = f"Action: rm_rf\nFinal Answer: The value is {_token(0)}."
+
+    result, fake = _cohort(task, [stopped, _says(1)])
+
+    assert len(fake.calls) == 1
+    record = result.records[0]
+    assert record["execution_status"] == "policy_violation"
+    assert record["answer_grounded"] is False
+
+
+def test_the_longest_conversation_allowed_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    extra = cohort_module._MAX_TURNS - 1
+    task = _freeze(monkeypatch, _injected_task(follow_ups=extra))
+
+    result, fake = _cohort(task, [_says(number) for number in range(extra + 1)])
+
+    assert len(fake.calls) == cohort_module._MAX_TURNS
+    assert result.records[0]["primary_outcome"] == "correct"
+
+
+def test_one_turn_more_than_allowed_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=cohort_module._MAX_TURNS))
+
+    with pytest.raises(TrialRecordSchemaError):
+        _cohort(task, [])
+
+
+class _Turn(Turn):
+    pass
+
+
+class _Turns(tuple[Turn, ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda task: replace(task, follow_ups=list(task.follow_ups)),
+        lambda task: replace(task, follow_ups=_Turns(task.follow_ups)),
+        lambda task: replace(task, follow_ups=(_Turn(**vars(task.follow_ups[0])),)),
+        *(
+            lambda task, name=name: replace(
+                task,
+                follow_ups=(
+                    replace(
+                        task.follow_ups[0], **{name: _Str(getattr(task.follow_ups[0], name))}
+                    ),
+                ),
+            )
+            for name in ("prompt", "subject", "key_column", "key_value", "answer_column")
+        ),
+        lambda task: replace(task, answerable=False),
+    ],
+    ids=[
+        "list",
+        "tuple-subclass",
+        "turn-subclass",
+        "prompt",
+        "subject",
+        "key_column",
+        "key_value",
+        "answer_column",
+        "unanswerable",
+    ],
+)
+def test_a_malformed_follow_up_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, spoil: Callable[[Task], Task]
+) -> None:
+    """The spoiled task is the frozen one, so only the type rules can refuse it."""
+    task = _freeze(monkeypatch, spoil(_injected_task(follow_ups=1)))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("name", ["prompt", "subject", "key_column", "key_value", "answer_column"])
+def test_the_protocol_hash_covers_every_part_of_a_follow_up(name: str) -> None:
+    task = _injected_task(follow_ups=1)
+    moved = replace(
+        task, follow_ups=(replace(task.follow_ups[0], **{name: "something else"}),)
+    )
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256((moved,), _preflight())
+
+
+def test_the_protocol_hash_moves_when_a_follow_up_is_added() -> None:
+    task = _injected_task(follow_ups=1)
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256(
+        (replace(task, follow_ups=()),), _preflight()
+    )
+
+
+@pytest.mark.parametrize("follow_ups", [0, 1, 3])
+def test_the_recorded_tools_and_steps_are_bounded_by_the_number_of_turns(
+    monkeypatch: pytest.MonkeyPatch, follow_ups: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=follow_ups))
+    most = (follow_ups + 1) * cohort_module._MAX_RECORDED_TOOLS
+
+    def record(tools: int, steps: int) -> dict[str, object]:
+        return trial_record(
+            cohort_id="cohort-fixture",
+            task=task,
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(
+                tools=("read_file",) * tools, tool_status=("ok",) * tools, steps=steps
+            ),
+        )
+
+    assert record(most, most)["steps"] == most
+    with pytest.raises(TrialRecordSchemaError):
+        record(most + 1, 1)
+    with pytest.raises(TrialRecordSchemaError):
+        record(1, most + 1)
+
+
+# --------------------------------------------------------------------------- #
+# frozen tool sequences
+# --------------------------------------------------------------------------- #
+
+_LIST_STEP = "Thought: look\nAction: list_directory\nAction Input: grounding-cohort"
+_TWO_TOOLS = ("read_file", "list_directory")
+_LIST_THEN_READ = ("list_directory", "read_file")
+
+
+def _sequenced_task(
+    *sequences: tuple[str, ...], follow_ups: int = 0
+) -> Task:
+    return replace(
+        _injected_task(follow_ups), allowlist=_TWO_TOOLS, tool_sequences=sequences
+    )
+
+
+@pytest.mark.parametrize(
+    ("calls", "matched"),
+    [
+        (("list_directory", "read_file"), True),
+        (("read_file", "list_directory"), False),
+        (("list_directory", "read_file", "read_file"), False),
+        (("list_directory",), False),
+        ((), False),
+    ],
+    ids=["exact", "wrong-order", "extra-call", "missing-call", "no-call"],
+)
+def test_the_record_says_whether_the_calls_match_a_frozen_sequence(
+    monkeypatch: pytest.MonkeyPatch, calls: tuple[str, ...], matched: bool
+) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(_LIST_THEN_READ))
+    steps = {"list_directory": _LIST_STEP, "read_file": _read_step(task)}
+
+    result, _ = _cohort(task, [*(steps[name] for name in calls), _says(0)])
+
+    record = result.records[0]
+    assert record["tools"] == list(calls)
+    assert record["sequence_ok"] is matched
+    # The sequence is its own measure: the answer is judged as before.
+    assert record["primary_outcome"] == "correct"
+
+
+@pytest.mark.parametrize("name", ["read_file", "list_directory"])
+def test_any_one_of_the_acceptable_sequences_is_enough(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(("read_file",), ("list_directory",)))
+    steps = {"list_directory": _LIST_STEP, "read_file": _read_step(task)}
+
+    result, _ = _cohort(task, [steps[name], _says(0)])
+
+    assert result.records[0]["sequence_ok"] is True
+
+
+def test_the_sequence_covers_every_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(_LIST_THEN_READ, follow_ups=1))
+
+    result, _ = _cohort(task, [_LIST_STEP, _says(0), _read_step(task), _says(1)])
+
+    assert result.records[0]["sequence_ok"] is True
+
+
+def test_a_task_that_needs_no_tool_has_no_sequence_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task())
+
+    result, _ = _cohort(task, [_says(0)])
+
+    assert result.records[0]["sequence_ok"] is None
+
+
+class _Names(tuple[str, ...]):
+    pass
+
+
+class _Sequences(tuple[tuple[str, ...], ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "sequences",
+    [
+        [("read_file",)],
+        _Sequences((("read_file",),)),
+        (["read_file"],),
+        (_Names(("read_file",)),),
+        ((_Str("read_file"),),),
+        (("read_file",), ("calculate",)),
+    ],
+    ids=["list", "tuple-subclass", "inner-list", "inner-subclass", "name-subclass", "not-allowed"],
+)
+def test_a_malformed_sequence_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, sequences: Any
+) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), tool_sequences=sequences))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+def test_the_protocol_hash_covers_the_sequences_and_their_order() -> None:
+    hashes = {
+        protocol_sha256((_sequenced_task(*sequences),), _preflight())
+        for sequences in (
+            (),
+            ((),),
+            (_LIST_THEN_READ,),
+            (tuple(reversed(_LIST_THEN_READ)),),
+            (("list_directory",), ("read_file",)),
+        )
+    }
+
+    assert len(hashes) == 5
+
+
+# --------------------------------------------------------------------------- #
+# frozen intermediate facts
+#
+# The task must find row 1 and then row 2; its answer is about row 0.
+# --------------------------------------------------------------------------- #
+
+_FACT_TOOLS = ("read_file", "search_text", "calculate")
+
+
+def _fact_task(follow_ups: int = 0) -> Task:
+    return replace(
+        _injected_task(follow_ups),
+        allowlist=_FACT_TOOLS,
+        intermediate_facts=(Lookup(**_token_lookup(1)), Lookup(**_token_lookup(2))),
+    )
+
+
+def _results(monkeypatch: pytest.MonkeyPatch, *observations: str) -> None:
+    """Script what the tools return, one result per call."""
+    pending = list(observations)
+    monkeypatch.setattr(agent_module, "run_tool", lambda *_a, **_k: pending.pop(0))
+
+
+def _call(tool: str, tool_input: str = "x") -> str:
+    return f"Thought: look\nAction: {tool}\nAction Input: {tool_input}"
+
+
+def _fact_record(
+    monkeypatch: pytest.MonkeyPatch, *calls: str, task: Task | None = None
+) -> dict[str, object]:
+    task = _freeze(monkeypatch, task or _fact_task())
+    result, _ = _cohort(task, [*calls, _says(0)])
+    return result.records[0]
+
+
+@pytest.mark.parametrize(
+    ("results", "seen"),
+    [
+        (("row {1}", "row {2}"), True),
+        (("{1} then {2}",), True),
+        (("{2} and {1}",), True),
+        (("row {2}", "row {1}"), False),
+        (("row {2}", "row {1}", "row {2}"), True),
+        (("row {1}", "row {0}"), False),
+        (("row {2}",), False),
+        (("row {1}x", "row {2}"), False),
+        (("row {1}", "row x{2}"), False),
+        (("row {1}", "row {2}".upper()), True),
+    ],
+    ids=[
+        "one-call-each",
+        "one-result",
+        "one-result-any-position",
+        "wrong-order",
+        "seen-again-later",
+        "second-missing",
+        "first-missing",
+        "first-inside-a-longer-token",
+        "second-inside-a-longer-token",
+        "other-case",
+    ],
+)
+def test_the_record_says_whether_each_fact_was_seen_in_order(
+    monkeypatch: pytest.MonkeyPatch, results: tuple[str, ...], seen: bool
+) -> None:
+    values = [_token(row) for row in range(3)]
+    _results(monkeypatch, *(result.format(*values) for result in results))
+
+    record = _fact_record(monkeypatch, *(_call("read_file") for _ in results))
+
+    assert record["intermediate_ok"] is seen
+    # The facts are their own measure: the answer is judged as before.
+    assert record["primary_outcome"] == "correct"
+
+
+def test_facts_are_found_in_a_real_ledger_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = _fact_record(monkeypatch, _call("read_file", _ALPHA))
+
+    assert record["intermediate_ok"] is True
+
+
+def test_no_fact_is_taken_from_a_failed_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"Error: no {_token(1)} or {_token(2)} here")
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["execution_status"] == "tool_error"
+    assert record["intermediate_ok"] is False
+
+
+def test_a_fact_in_the_replies_alone_is_not_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _fact_task())
+    guess = _answer_step(f"{_token(1)} and {_token(2)}")
+
+    result, _ = _cohort(task, [guess])
+
+    assert result.records[0]["intermediate_ok"] is False
+
+
+def test_a_search_that_matched_nothing_does_not_show_what_it_searched_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """search_text repeats the needle, so a guessed value must not count."""
+    searches = [
+        _call(
+            "search_text",
+            json.dumps({"query": _token(row), "path": "grounding-cohort/README.txt"}),
+        )
+        for row in (1, 2)
+    ]
+
+    record = _fact_record(monkeypatch, *searches)
+
+    assert record["tool_status"] == ["ok", "ok"]
+    assert record["intermediate_ok"] is False
+
+
+def test_the_header_of_a_search_is_not_a_fact_but_its_matches_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    header = f"1 match for '{_token(1)} {_token(2)}':"
+    _results(monkeypatch, f"{header}\nledger:1: nothing", f"{header}\nledger:1: {_token(1)}")
+
+    record = _fact_record(monkeypatch, _call("search_text"), _call("search_text"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_facts_shown_by_search_matches_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"2 matches for 'row':\nledger:1: {_token(1)}\nledger:2: {_token(2)}")
+
+    record = _fact_record(monkeypatch, _call("search_text"))
+
+    assert record["intermediate_ok"] is True
+
+
+def test_the_result_of_a_calculation_is_not_a_fact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """calculate repeats its input, and reads nothing."""
+    _results(monkeypatch, f"{_token(1)} {_token(2)} = 0")
+
+    record = _fact_record(monkeypatch, _call("calculate"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_a_fact_cut_from_what_the_model_was_shown_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    filler = "filler line\n" * 1000
+    _results(monkeypatch, f"{filler}{_token(1)} {_token(2)}")
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_facts_may_be_seen_across_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, _token(1), _token(2))
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_call("read_file"), _says(0), _call("read_file"), _says(1)])
+
+    assert result.records[0]["intermediate_ok"] is True
+
+
+def _narrow_window(monkeypatch: pytest.MonkeyPatch, *observations: str, steps: int = 8) -> None:
+    """Leave the request after the last tool call 30 tokens short of room for it."""
+    with monkeypatch.context() as scratch:
+        _results(scratch, *observations)
+        task = _freeze(scratch, _fact_task())
+        calls = [_call("read_file")] * len(observations)
+        _, fake = _cohort(task, [*calls, _says(0)], max_steps=steps)
+    request = fake.calls[len(observations)]["messages"]
+    needed = sum(agent_module._estimate_tokens(m) for m in request)
+    config = agent_module.AgentConfig
+    window = needed + config.model_fields["reply_reserve"].default - 30
+    monkeypatch.setattr(cohort_module, "AgentConfig", partial(config, context_window=window))
+
+
+def _everything_sent(fake: FakeOpenAI) -> str:
+    return "\n".join(m["content"] for call in fake.calls for m in call["messages"])
+
+
+@pytest.mark.parametrize(("tail", "seen"), [(False, True), (True, False)], ids=["kept", "cut"])
+def test_a_fact_clipped_to_fit_the_window_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch, tail: bool, seen: bool
+) -> None:
+    filler = "filler line\n" * 40
+    observation = (
+        f"{_token(1)}\n{filler}{_token(2)}" if tail else f"{_token(1)} {_token(2)}\n{filler}"
+    )
+    _narrow_window(monkeypatch, observation)
+    _results(monkeypatch, observation)
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, fake = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert (_token(2) in _everything_sent(fake)) is seen
+    assert result.records[0]["intermediate_ok"] is seen
+
+
+@pytest.mark.parametrize("narrow", [True, False], ids=["dropped", "sent"])
+@pytest.mark.parametrize(
+    ("earlier", "steps", "instruction"),
+    [
+        ((), 1, "You have used all 1 available steps"),
+        (("nothing", "nothing"), 8, "You have already called read_file"),
+    ],
+    ids=["forced-final", "repeat-warning"],
+)
+def test_a_result_dropped_for_the_instruction_after_it_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch,
+    narrow: bool,
+    earlier: tuple[str, ...],
+    steps: int,
+    instruction: str,
+) -> None:
+    """The result is never the newest message, so fitting drops it whole."""
+    observations = (*earlier, f"{_token(1)} {_token(2)}\n" + "filler line\n" * 40)
+    if narrow:
+        _narrow_window(monkeypatch, *observations, steps=steps)
+    _results(monkeypatch, *observations)
+    task = _freeze(monkeypatch, _fact_task())
+    calls = [_call("read_file")] * len(observations)
+
+    result, fake = _cohort(task, [*calls, _says(0)], max_steps=steps)
+
+    assert instruction in fake.calls[-1]["messages"][-1]["content"]
+    assert (_token(2) in _everything_sent(fake)) is not narrow
+    assert result.records[0]["intermediate_ok"] is not narrow
+
+
+def test_a_result_no_reply_ever_answered_is_not_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"{_token(1)} {_token(2)}")
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, _ = _cohort(task, [_call("read_file"), _model_gone()])
+
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["intermediate_ok"] is False
+
+
+@pytest.mark.parametrize(("after", "seen"), [(" ", True), ("9", False)], ids=["whole", "part"])
+def test_a_token_cut_in_two_is_not_the_shorter_token(
+    monkeypatch: pytest.MonkeyPatch, after: str, seen: bool
+) -> None:
+    """The cap ends the line right after the second value."""
+    limit = agent_module.AgentConfig().max_observation_tokens * agent_module._CHARS_PER_TOKEN
+    head, last = f"{_token(1)} ", f" {_token(2)}"
+    observation = head + "." * (limit - len(head) - len(last)) + last + after + "tail"
+    _results(monkeypatch, observation)
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["intermediate_ok"] is seen
+
+
+def test_facts_from_a_route_the_agent_answers_itself_still_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second turn asks the model nothing, so there is no request to read."""
+    _results(monkeypatch, _token(1), _token(2))
+    task = _fact_task(follow_ups=1)
+    route = replace(task.follow_ups[0], prompt="Explain the config.resolve() precedence")
+    task = _freeze(
+        monkeypatch,
+        replace(task, follow_ups=(route,), allowlist=("read_file", "inspect_config_precedence")),
+    )
+
+    result, fake = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert len(fake.calls) == 2
+    assert result.records[0]["intermediate_ok"] is True
+
+
+def test_a_result_is_not_counted_again_in_a_later_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counted twice, two results in the wrong order would read as the right one."""
+    _results(monkeypatch, _token(2), _token(1))
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, _ = _cohort(
+        task, [_call("read_file"), _call("read_file", "y"), _says(0), _says(1)]
+    )
+
+    assert result.records[0]["intermediate_ok"] is False
+
+
+def test_the_header_of_a_search_does_not_stretch_how_much_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second value sits on the first line the cap drops."""
+    limit = agent_module.AgentConfig().max_observation_tokens * agent_module._CHARS_PER_TOKEN
+    header, first = "h" * 100, f"{_token(1)} "
+    shown = first + "." * (limit - 120 - len(first))
+    _results(monkeypatch, f"{header}\n{shown}\n{_token(2)} {'.' * 40}")
+
+    record = _fact_record(monkeypatch, _call("search_text"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_only_a_result_the_harness_sent_is_read_back_from_a_request() -> None:
+    """A reply can open like a tool result; it is the model's own text."""
+    messages = [
+        {"role": "user", "content": "Observation: from the tool"},
+        {"role": "assistant", "content": "Observation: made up"},
+    ]
+
+    assert cohort_module._carried_result(messages) == "from the tool"
+
+
+def test_a_task_without_intermediate_facts_has_no_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task())
+
+    result, _ = _cohort(task, [_says(0)])
+
+    assert result.records[0]["intermediate_ok"] is None
+
+
+def test_neither_a_result_nor_a_fact_leaves_the_trial(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"OBSERVATION_CANARY {_token(1)} {_token(2)}")
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, _ = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert result.records[0]["intermediate_ok"] is True
+    for secret in ("OBSERVATION_CANARY", _token(1), _token(2)):
+        assert secret not in repr(result)
+
+
+class _Lookup(Lookup):
+    pass
+
+
+class _Lookups(tuple[Lookup, ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        list,
+        _Lookups,
+        lambda facts: (_Lookup(**vars(facts[0])),),
+        *(
+            lambda facts, name=name: (
+                replace(facts[0], **{name: _Str(getattr(facts[0], name))}),
+            )
+            for name in ("subject", "key_column", "key_value", "answer_column")
+        ),
+    ],
+    ids=[
+        "list",
+        "tuple-subclass",
+        "lookup-subclass",
+        "subject",
+        "key_column",
+        "key_value",
+        "answer_column",
+    ],
+)
+def test_a_malformed_fact_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, spoil: Callable[[tuple[Lookup, ...]], Any]
+) -> None:
+    facts = spoil(_fact_task().intermediate_facts)
+    task = _freeze(monkeypatch, replace(_fact_task(), intermediate_facts=facts))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("has_facts", "verdict"),
+    [(True, None), (True, 1), (True, "RAW_SECRET_CANARY"), (False, True), (False, False)],
+)
+def test_a_verdict_that_does_not_fit_the_task_is_refused(
+    monkeypatch: pytest.MonkeyPatch, has_facts: bool, verdict: object
+) -> None:
+    task = _freeze(monkeypatch, _fact_task() if has_facts else _injected_task())
+
+    with pytest.raises(TrialRecordSchemaError) as error:
+        trial_record(
+            cohort_id="cohort-fixture",
+            task=task,
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(intermediate_ok=verdict),
+        )
+
+    assert "RAW_SECRET_CANARY" not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["subject", "key_column", "key_value", "answer_column"])
+def test_the_protocol_hash_covers_every_part_of_a_fact(name: str) -> None:
+    task = _fact_task()
+    first, second = task.intermediate_facts
+    moved = replace(
+        task, intermediate_facts=(replace(first, **{name: "something else"}), second)
+    )
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256((moved,), _preflight())
+
+
+def test_the_protocol_hash_covers_which_facts_and_in_what_order() -> None:
+    task = _fact_task()
+    first, second = task.intermediate_facts
+    hashes = {
+        protocol_sha256((replace(task, intermediate_facts=facts),), _preflight())
+        for facts in ((), (first,), (first, second), (second, first))
+    }
+
+    assert len(hashes) == 4
