@@ -2590,6 +2590,23 @@ def test_a_disallowed_request_sends_no_further_turn(
     assert record["answer_grounded"] is False
 
 
+def test_a_turn_never_asked_is_not_grounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stopped turn answers correctly, so only the missing turn can fail it.
+
+    Only an ignored request can do that: a dispatched one ends the turn with no
+    answer.
+    """
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    stopped = f"Action: rm_rf\nFinal Answer: The value is {_token(0)}."
+
+    result, fake = _cohort(task, [stopped, _says(1)])
+
+    assert len(fake.calls) == 1
+    record = result.records[0]
+    assert record["execution_status"] == "policy_violation"
+    assert record["answer_grounded"] is False
+
+
 def test_the_longest_conversation_allowed_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     extra = cohort_module._MAX_TURNS - 1
     task = _freeze(monkeypatch, _injected_task(follow_ups=extra))
