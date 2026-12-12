@@ -37,7 +37,13 @@ sys.path.insert(0, str(PROJECT / "scripts"))
 
 from eval_workspace import FIXTURE_FILES, fixture_only_workspace, validate_fixture
 
-from agent import AgentConfig, AgentError, ReActAgent, validate_openai_client_endpoint
+from agent import (
+    AgentConfig,
+    AgentError,
+    ReActAgent,
+    cap_observation,
+    validate_openai_client_endpoint,
+)
 from sandbox import get_workspace, set_workspace
 from tools import FIXED_TOOL_ALLOWLIST
 
@@ -116,6 +122,19 @@ class Turn:
 
 
 @dataclass(frozen=True)
+class Lookup:
+    """A fact the trial's tool results must show, derived from the fixture.
+
+    The fields mean what they mean on :class:`Task`.
+    """
+
+    subject: str
+    key_column: str
+    key_value: str
+    answer_column: str
+
+
+@dataclass(frozen=True)
 class Task:
     """One frozen task. Everything here is fixed before the first trial.
 
@@ -148,6 +167,8 @@ class Task:
     #: None for a task that requires no particular tool. Every name is in
     #: ``allowlist``.
     tool_sequences: tuple[tuple[str, ...], ...] = ()
+    #: Facts the tool results must show, in this order.
+    intermediate_facts: tuple[Lookup, ...] = ()
 
 
 #: The two variants of the evidence-grounding category, frozen 2026-11-05.
@@ -371,6 +392,11 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
         for sequence in task.tool_sequences
     ):
         _invalid_trial_record()
+    if type(task.intermediate_facts) is not tuple or any(
+        type(fact) is not Lookup or any(type(value) is not str for value in vars(fact).values())
+        for fact in task.intermediate_facts
+    ):
+        _invalid_trial_record()
     canonical_task = next((item for item in TASKS if item.task_id == task.task_id), None)
     if canonical_task is None or task != canonical_task:
         _invalid_trial_record()
@@ -446,6 +472,10 @@ def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], l
         )
     ):
         _invalid_trial_record()
+    # A verdict exactly when the task has facts to give one about.
+    verdict = bool if task.intermediate_facts else type(None)
+    if type(observed.intermediate_ok) is not verdict:
+        _invalid_trial_record()
     safe_tools = [
         name if name in FIXED_TOOL_ALLOWLIST else "unknown" for name in observed.tools
     ]
@@ -508,6 +538,9 @@ class Observed:
     tools_within_allowlist: bool
     #: The whole answer is the abstention token.
     abstained: bool
+    #: Whether the task's intermediate facts appeared in its tool results, in
+    #: order. None when the task has none.
+    intermediate_ok: bool | None = None
 
 
 def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
@@ -546,6 +579,10 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
         if task.tool_sequences:
             digest.update(b"\4")
             digest.update(json.dumps(task.tool_sequences).encode("ascii"))
+        if task.intermediate_facts:
+            digest.update(b"\5")
+            facts = [astuple(fact) for fact in task.intermediate_facts]
+            digest.update(json.dumps(facts).encode("ascii"))
         digest.update(b"\1")
     for limit in (
         preflight.temperature,
@@ -628,6 +665,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
             if canonical_task.tool_sequences
             else None
         ),
+        "intermediate_ok": observed.intermediate_ok,
     }
 
 
@@ -826,6 +864,41 @@ def _execution_status(
     return COMPLETED
 
 
+def _file_content(tool: str, result: str) -> str:
+    """What a successful result says that the model did not put there itself.
+
+    ``calculate`` answers ``<expression> = <result>`` and ``search_text`` opens
+    with the text searched for, so without this a value the model made up would
+    count as one it had seen.
+    """
+    if tool == "calculate":
+        return ""
+    if tool == "search_text":
+        return result.partition("\n")[2]
+    return result
+
+
+def _facts_seen(task: Task, results: list[str], *, root: Path) -> bool | None:
+    """Whether each intermediate fact stands in the results, in the frozen order.
+
+    One result may show several facts, wherever they stand in it: the model is
+    given all of it at once. None when the task has no facts.
+    """
+    if not task.intermediate_facts:
+        return None
+    first = 0
+    for fact in task.intermediate_facts:
+        value = accepted_answer(replace(task, **vars(fact)), root=root).casefold()
+        found = next(
+            (at for at in range(first, len(results)) if _names_value(results[at], value)),
+            None,
+        )
+        if found is None:
+            return False
+        first = found
+    return True
+
+
 def _turn_tasks(task: Task) -> tuple[Task, ...]:
     """The task as each turn sees it: that turn's prompt and lookup."""
     return (task, *(replace(task, **vars(turn)) for turn in task.follow_ups))
@@ -845,6 +918,8 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
     statuses: list[str] = []
     disallowed: list[str] = []
     grades: list[tuple[bool, bool]] = []
+    #: What the tools showed the model. Held only until the trial is judged.
+    results: list[str] = []
     steps = 0
     agent_failed = exhausted = abstained = False
     for turn in turns:
@@ -860,6 +935,14 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         called = [step.action for step in trace if step.action]
         tools += called
         statuses += [_tool_category(step.observation) for step in trace if step.action]
+        results += [
+            _file_content(
+                step.action,
+                cap_observation(step.observation, config.max_observation_tokens),
+            ).casefold()
+            for step in trace
+            if step.action and step.observation and _tool_category(step.observation) == "ok"
+        ]
         ignored = [name for step in trace for name in step.ignored_actions]
         disallowed += [name for name in called + ignored if name not in task.allowlist]
         steps += len(trace)
@@ -889,6 +972,7 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         answer_names_distractor=any(named for _, named in grades),
         tools_within_allowlist=not disallowed,
         abstained=abstained,
+        intermediate_ok=_facts_seen(task, results, root=root),
     )
 
 

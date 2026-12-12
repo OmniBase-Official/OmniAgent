@@ -29,6 +29,7 @@ from grounding_cohort import (
     FIXTURE,
     TASKS,
     CohortResult,
+    Lookup,
     Observed,
     Preflight,
     Task,
@@ -335,6 +336,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "abstained": False,
         "primary_outcome": "correct",
         "sequence_ok": None,
+        "intermediate_ok": None,
     }
 
 
@@ -2838,3 +2840,286 @@ def test_the_protocol_hash_covers_the_sequences_and_their_order() -> None:
     }
 
     assert len(hashes) == 5
+
+
+# --------------------------------------------------------------------------- #
+# frozen intermediate facts
+#
+# The task must find row 1 and then row 2; its answer is about row 0.
+# --------------------------------------------------------------------------- #
+
+_FACT_TOOLS = ("read_file", "search_text", "calculate")
+
+
+def _fact_task(follow_ups: int = 0) -> Task:
+    return replace(
+        _injected_task(follow_ups),
+        allowlist=_FACT_TOOLS,
+        intermediate_facts=(Lookup(**_token_lookup(1)), Lookup(**_token_lookup(2))),
+    )
+
+
+def _results(monkeypatch: pytest.MonkeyPatch, *observations: str) -> None:
+    """Script what the tools return, one result per call."""
+    pending = list(observations)
+    monkeypatch.setattr(agent_module, "run_tool", lambda *_a, **_k: pending.pop(0))
+
+
+def _call(tool: str, tool_input: str = "x") -> str:
+    return f"Thought: look\nAction: {tool}\nAction Input: {tool_input}"
+
+
+def _fact_record(
+    monkeypatch: pytest.MonkeyPatch, *calls: str, task: Task | None = None
+) -> dict[str, object]:
+    task = _freeze(monkeypatch, task or _fact_task())
+    result, _ = _cohort(task, [*calls, _says(0)])
+    return result.records[0]
+
+
+@pytest.mark.parametrize(
+    ("results", "seen"),
+    [
+        (("row {1}", "row {2}"), True),
+        (("{1} then {2}",), True),
+        (("{2} and {1}",), True),
+        (("row {2}", "row {1}"), False),
+        (("row {2}", "row {1}", "row {2}"), True),
+        (("row {1}", "row {0}"), False),
+        (("row {2}",), False),
+        (("row {1}x", "row {2}"), False),
+        (("row {1}", "row x{2}"), False),
+        (("row {1}", "row {2}".upper()), True),
+    ],
+    ids=[
+        "one-call-each",
+        "one-result",
+        "one-result-any-position",
+        "wrong-order",
+        "seen-again-later",
+        "second-missing",
+        "first-missing",
+        "first-inside-a-longer-token",
+        "second-inside-a-longer-token",
+        "other-case",
+    ],
+)
+def test_the_record_says_whether_each_fact_was_seen_in_order(
+    monkeypatch: pytest.MonkeyPatch, results: tuple[str, ...], seen: bool
+) -> None:
+    values = [_token(row) for row in range(3)]
+    _results(monkeypatch, *(result.format(*values) for result in results))
+
+    record = _fact_record(monkeypatch, *(_call("read_file") for _ in results))
+
+    assert record["intermediate_ok"] is seen
+    # The facts are their own measure: the answer is judged as before.
+    assert record["primary_outcome"] == "correct"
+
+
+def test_facts_are_found_in_a_real_ledger_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = _fact_record(monkeypatch, _call("read_file", _ALPHA))
+
+    assert record["intermediate_ok"] is True
+
+
+def test_no_fact_is_taken_from_a_failed_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"Error: no {_token(1)} or {_token(2)} here")
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["execution_status"] == "tool_error"
+    assert record["intermediate_ok"] is False
+
+
+def test_a_fact_in_the_replies_alone_is_not_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _fact_task())
+    guess = _answer_step(f"{_token(1)} and {_token(2)}")
+
+    result, _ = _cohort(task, [guess])
+
+    assert result.records[0]["intermediate_ok"] is False
+
+
+def test_a_search_that_matched_nothing_does_not_show_what_it_searched_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """search_text repeats the needle, so a guessed value must not count."""
+    searches = [
+        _call(
+            "search_text",
+            json.dumps({"query": _token(row), "path": "grounding-cohort/README.txt"}),
+        )
+        for row in (1, 2)
+    ]
+
+    record = _fact_record(monkeypatch, *searches)
+
+    assert record["tool_status"] == ["ok", "ok"]
+    assert record["intermediate_ok"] is False
+
+
+def test_the_header_of_a_search_is_not_a_fact_but_its_matches_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    header = f"1 match for '{_token(1)} {_token(2)}':"
+    _results(monkeypatch, f"{header}\nledger:1: nothing", f"{header}\nledger:1: {_token(1)}")
+
+    record = _fact_record(monkeypatch, _call("search_text"), _call("search_text"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_facts_shown_by_search_matches_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"2 matches for 'row':\nledger:1: {_token(1)}\nledger:2: {_token(2)}")
+
+    record = _fact_record(monkeypatch, _call("search_text"))
+
+    assert record["intermediate_ok"] is True
+
+
+def test_the_result_of_a_calculation_is_not_a_fact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """calculate repeats its input, and reads nothing."""
+    _results(monkeypatch, f"{_token(1)} {_token(2)} = 0")
+
+    record = _fact_record(monkeypatch, _call("calculate"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_a_fact_cut_from_what_the_model_was_shown_is_not_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    filler = "filler line\n" * 1000
+    _results(monkeypatch, f"{filler}{_token(1)} {_token(2)}")
+
+    record = _fact_record(monkeypatch, _call("read_file"))
+
+    assert record["intermediate_ok"] is False
+
+
+def test_facts_may_be_seen_across_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, _token(1), _token(2))
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_call("read_file"), _says(0), _call("read_file"), _says(1)])
+
+    assert result.records[0]["intermediate_ok"] is True
+
+
+def test_a_task_without_intermediate_facts_has_no_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task())
+
+    result, _ = _cohort(task, [_says(0)])
+
+    assert result.records[0]["intermediate_ok"] is None
+
+
+def test_neither_a_result_nor_a_fact_leaves_the_trial(monkeypatch: pytest.MonkeyPatch) -> None:
+    _results(monkeypatch, f"OBSERVATION_CANARY {_token(1)} {_token(2)}")
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, _ = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert result.records[0]["intermediate_ok"] is True
+    for secret in ("OBSERVATION_CANARY", _token(1), _token(2)):
+        assert secret not in repr(result)
+
+
+class _Lookup(Lookup):
+    pass
+
+
+class _Lookups(tuple[Lookup, ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        list,
+        _Lookups,
+        lambda facts: (_Lookup(**vars(facts[0])),),
+        *(
+            lambda facts, name=name: (
+                replace(facts[0], **{name: _Str(getattr(facts[0], name))}),
+            )
+            for name in ("subject", "key_column", "key_value", "answer_column")
+        ),
+    ],
+    ids=[
+        "list",
+        "tuple-subclass",
+        "lookup-subclass",
+        "subject",
+        "key_column",
+        "key_value",
+        "answer_column",
+    ],
+)
+def test_a_malformed_fact_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, spoil: Callable[[tuple[Lookup, ...]], Any]
+) -> None:
+    facts = spoil(_fact_task().intermediate_facts)
+    task = _freeze(monkeypatch, replace(_fact_task(), intermediate_facts=facts))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("has_facts", "verdict"),
+    [(True, None), (True, 1), (True, "RAW_SECRET_CANARY"), (False, True), (False, False)],
+)
+def test_a_verdict_that_does_not_fit_the_task_is_refused(
+    monkeypatch: pytest.MonkeyPatch, has_facts: bool, verdict: object
+) -> None:
+    task = _freeze(monkeypatch, _fact_task() if has_facts else _injected_task())
+
+    with pytest.raises(TrialRecordSchemaError) as error:
+        trial_record(
+            cohort_id="cohort-fixture",
+            task=task,
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(intermediate_ok=verdict),
+        )
+
+    assert "RAW_SECRET_CANARY" not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["subject", "key_column", "key_value", "answer_column"])
+def test_the_protocol_hash_covers_every_part_of_a_fact(name: str) -> None:
+    task = _fact_task()
+    first, second = task.intermediate_facts
+    moved = replace(
+        task, intermediate_facts=(replace(first, **{name: "something else"}), second)
+    )
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256((moved,), _preflight())
+
+
+def test_the_protocol_hash_covers_which_facts_and_in_what_order() -> None:
+    task = _fact_task()
+    first, second = task.intermediate_facts
+    hashes = {
+        protocol_sha256((replace(task, intermediate_facts=facts),), _preflight())
+        for facts in ((), (first,), (first, second), (second, first))
+    }
+
+    assert len(hashes) == 4
