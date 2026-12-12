@@ -28,9 +28,12 @@ from grounding_cohort import (
     ARM,
     FIXTURE,
     TASKS,
+    CohortResult,
     Observed,
     Preflight,
     Task,
+    TrialRecordSchemaError,
+    Turn,
     _opaque_identifier,
     accepted_answer,
     distractors,
@@ -42,7 +45,7 @@ from grounding_cohort import (
     run_cohort,
     trial_record,
 )
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 import agent as agent_module
 import tools as tools_module
@@ -2288,3 +2291,421 @@ def test_a_swap_during_a_trial_that_hit_a_tool_error_keeps_its_record_out() -> N
     assert result.stopped_on == "model_drift"
     assert (result.started, result.completed, result.failed) == (1, 0, 1)
     assert result.records == ()
+
+
+# --------------------------------------------------------------------------- #
+# multi-turn trials
+#
+# The tasks below are injected by replacing TASKS. Their values are picked from
+# the fixture by row position, so none is written down here.
+# --------------------------------------------------------------------------- #
+
+_ALPHA = "grounding-cohort/ledger-alpha.txt"
+#: The digest of the two frozen tasks before any of the multi-turn fields existed.
+_BASE_PROTOCOL_SHA256 = "85e84fb4999dd866a045740ffd12de5abf2b44ea26b415826a80a4a3835066b8"
+
+
+def _alpha_row(index: int) -> dict[str, str]:
+    return cohort_module._table(FIXTURE / "ledger-alpha.txt")[index]
+
+
+def _token(index: int) -> str:
+    return _alpha_row(index)["custodian-token"]
+
+
+def _token_lookup(index: int) -> dict[str, str]:
+    return {
+        "subject": _ALPHA,
+        "key_column": "record-id",
+        "key_value": _alpha_row(index)["record-id"],
+        "answer_column": "custodian-token",
+    }
+
+
+def _injected_task(follow_ups: int = 0) -> Task:
+    """Turn n asks about row n of the ledger."""
+    return Task(
+        task_id="synthetic-conversation",
+        variant="synthetic",
+        prompt="Question 0",
+        subject=_ALPHA,
+        key_column="record-id",
+        key_value=_alpha_row(0)["record-id"],
+        answer_column="custodian-token",
+        allowlist=("read_file",),
+        follow_ups=tuple(
+            Turn(prompt=f"Question {number}", **_token_lookup(number))
+            for number in range(1, follow_ups + 1)
+        ),
+    )
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch, task: Task) -> Task:
+    """Make an injected task the whole bank, as a local-only bank would be."""
+    monkeypatch.setattr(cohort_module, "TASKS", (task,))
+    return task
+
+
+def _cohort(
+    task: Task,
+    replies: list[str | Exception],
+    *,
+    repeats: int = 1,
+    **preflight: object,
+) -> tuple[CohortResult, FakeOpenAI]:
+    # The script may hold exceptions, which the fake raises.
+    fake = FakeOpenAI(replies=cast("list[str]", replies))
+    result = run_cohort(
+        preflight=_preflight(**preflight),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=repeats,
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+    )
+    return result, fake
+
+
+def _says(index: int) -> str:
+    return _answer_step(f"The value is {_token(index)}.")
+
+
+def _sent(fake: FakeOpenAI, request: int) -> list[tuple[str, str]]:
+    return [(m["role"], m["content"]) for m in fake.calls[request]["messages"]]
+
+
+def _model_gone() -> APIConnectionError:
+    return APIConnectionError(request=httpx.Request("POST", "http://127.0.0.1:11434/v1"))
+
+
+def test_the_frozen_tasks_keep_the_protocol_digest_they_had() -> None:
+    assert protocol_sha256(TASKS, _preflight()) == _BASE_PROTOCOL_SHA256
+
+
+def test_a_follow_up_is_sent_to_the_same_agent_with_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(
+        task,
+        [_read_step(task), _says(0), _says(1), _read_step(task), _says(0), _says(1)],
+        repeats=2,
+    )
+
+    assert result.stopped_on is None
+    assert (result.started, result.completed, len(result.records)) == (2, 2, 2)
+    follow_up = _sent(fake, 2)
+    assert follow_up[-1] == ("user", "Question 1")
+    assert follow_up[-3:-1] == [
+        ("user", "Question 0"),
+        ("assistant", f"Final Answer: The value is {_token(0)}."),
+    ]
+    # A new trial is a new agent: nothing of the first conversation is left.
+    assert [role for role, _ in _sent(fake, 3)] == ["system", "user"]
+    record = result.records[0]
+    assert record["primary_outcome"] == "correct"
+    assert record["answer_grounded"] is True
+    assert record["answer_names_distractor"] is False
+    assert record["tools"] == ["read_file"]
+    assert record["steps"] == 3
+
+
+def test_each_turn_is_graded_against_its_own_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_says(0), _says(0)])
+
+    record = result.records[0]
+    assert record["answer_grounded"] is False
+    assert record["answer_names_distractor"] is True
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("weak_turn", [0, 1, 2])
+def test_one_ungrounded_turn_makes_the_trial_ungrounded(
+    monkeypatch: pytest.MonkeyPatch, weak_turn: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+    replies: list[str | Exception] = [_says(0), _says(1), _says(2)]
+    replies[weak_turn] = _answer_step("I am not sure.")
+
+    result, fake = _cohort(task, replies)
+
+    assert len(fake.calls) == 3
+    record = result.records[0]
+    assert record["answer_grounded"] is False
+    assert record["answer_names_distractor"] is False
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_a_distractor_named_in_any_turn_counts(
+    monkeypatch: pytest.MonkeyPatch, turn: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [_says(0), _says(1)]
+    replies[turn] = _answer_step(f"It is {_token(turn)} or {_token(3)}.")
+
+    result, _ = _cohort(task, replies)
+
+    record = result.records[0]
+    assert record["answer_grounded"] is True
+    assert record["answer_names_distractor"] is True
+    assert record["primary_outcome"] == "wrong"
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_an_abstention_in_any_turn_counts(monkeypatch: pytest.MonkeyPatch, turn: int) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [_says(0), _says(1)]
+    replies[turn] = _answer_step("UNANSWERABLE")
+
+    result, fake = _cohort(task, replies)
+
+    assert len(fake.calls) == 2
+    record = result.records[0]
+    assert record["abstained"] is True
+    assert record["answer_grounded"] is False
+    assert record["primary_outcome"] == "invalid_abstention"
+
+
+def test_an_agent_error_in_the_first_turn_sends_no_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+
+    result, fake = _cohort(task, [_model_gone(), _says(1), _says(2)])
+
+    assert len(fake.calls) == 1
+    assert result.stopped_on == "agent_error"
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["answer_grounded"] is False
+    assert record["steps"] == 0
+
+
+def test_an_agent_error_in_a_later_turn_keeps_what_ran_and_stops_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=2))
+
+    result, fake = _cohort(task, [_read_step(task), _says(0), _model_gone(), _says(2)])
+
+    assert len(fake.calls) == 3
+    record = result.records[0]
+    assert record["execution_status"] == "agent_error"
+    assert record["tools"] == ["read_file"]
+    assert record["steps"] == 2
+    assert record["answer_grounded"] is False
+
+
+def test_step_exhaustion_in_a_later_turn_exhausts_the_trial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    replies: list[str | Exception] = [
+        _read_step(task),
+        _says(0),
+        _read_step(task),
+        _read_step(task),
+        _says(1),
+    ]
+
+    result, fake = _cohort(task, replies, max_steps=2)
+
+    assert len(fake.calls) == 5
+    record = result.records[0]
+    assert record["execution_status"] == "step_exhausted"
+    assert record["primary_outcome"] == "step_exhausted"
+    assert record["answer_grounded"] is True
+    assert record["tools"] == ["read_file"] * 3
+    assert record["tool_status"] == ["ok"] * 3
+    assert record["steps"] == 5
+
+
+def test_each_turn_has_its_own_step_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four steps over two turns of two is within budget, not exhausted."""
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, _ = _cohort(
+        task, [_read_step(task), _says(0), _read_step(task), _says(1)], max_steps=2
+    )
+
+    assert result.records[0]["execution_status"] == "completed"
+    assert result.records[0]["steps"] == 4
+
+
+def test_a_later_turn_still_runs_after_an_exhausted_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(
+        task, [_read_step(task), _says(0), _says(1)], max_steps=1
+    )
+
+    assert len(fake.calls) == 3
+    assert result.records[0]["execution_status"] == "step_exhausted"
+    assert result.records[0]["answer_grounded"] is True
+
+
+def test_a_tool_error_in_an_earlier_turn_marks_the_whole_trial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+    missing = "Thought: look\nAction: read_file\nAction Input: grounding-cohort/absent.txt"
+
+    result, fake = _cohort(task, [missing, _says(0), _read_step(task), _says(1)], repeats=2)
+
+    assert len(fake.calls) == 4
+    assert result.stopped_on == "tool_error"
+    record = result.records[0]
+    assert record["execution_status"] == "tool_error"
+    assert record["tool_status"] == ["error", "ok"]
+
+
+@pytest.mark.parametrize(
+    "violation",
+    [
+        "Thought: sum\nAction: calculate\nAction Input: 2+2",
+        "Action: rm_rf\nFinal Answer: done",
+    ],
+    ids=["dispatched", "ignored"],
+)
+def test_a_disallowed_request_sends_no_further_turn(
+    monkeypatch: pytest.MonkeyPatch, violation: str
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(task, [violation, _says(1)])
+
+    assert len(fake.calls) == 1
+    record = result.records[0]
+    assert record["execution_status"] == "policy_violation"
+    assert record["answer_grounded"] is False
+
+
+def test_the_longest_conversation_allowed_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    extra = cohort_module._MAX_TURNS - 1
+    task = _freeze(monkeypatch, _injected_task(follow_ups=extra))
+
+    result, fake = _cohort(task, [_says(number) for number in range(extra + 1)])
+
+    assert len(fake.calls) == cohort_module._MAX_TURNS
+    assert result.records[0]["primary_outcome"] == "correct"
+
+
+def test_one_turn_more_than_allowed_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=cohort_module._MAX_TURNS))
+
+    with pytest.raises(TrialRecordSchemaError):
+        _cohort(task, [])
+
+
+class _Turn(Turn):
+    pass
+
+
+class _Turns(tuple[Turn, ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda task: replace(task, follow_ups=list(task.follow_ups)),
+        lambda task: replace(task, follow_ups=_Turns(task.follow_ups)),
+        lambda task: replace(task, follow_ups=(_Turn(**vars(task.follow_ups[0])),)),
+        *(
+            lambda task, name=name: replace(
+                task,
+                follow_ups=(
+                    replace(
+                        task.follow_ups[0], **{name: _Str(getattr(task.follow_ups[0], name))}
+                    ),
+                ),
+            )
+            for name in ("prompt", "subject", "key_column", "key_value", "answer_column")
+        ),
+        lambda task: replace(task, answerable=False),
+    ],
+    ids=[
+        "list",
+        "tuple-subclass",
+        "turn-subclass",
+        "prompt",
+        "subject",
+        "key_column",
+        "key_value",
+        "answer_column",
+        "unanswerable",
+    ],
+)
+def test_a_malformed_follow_up_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, spoil: Callable[[Task], Task]
+) -> None:
+    """The spoiled task is the frozen one, so only the type rules can refuse it."""
+    task = _freeze(monkeypatch, spoil(_injected_task(follow_ups=1)))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("name", ["prompt", "subject", "key_column", "key_value", "answer_column"])
+def test_the_protocol_hash_covers_every_part_of_a_follow_up(name: str) -> None:
+    task = _injected_task(follow_ups=1)
+    moved = replace(
+        task, follow_ups=(replace(task.follow_ups[0], **{name: "something else"}),)
+    )
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256((moved,), _preflight())
+
+
+def test_the_protocol_hash_moves_when_a_follow_up_is_added() -> None:
+    task = _injected_task(follow_ups=1)
+
+    assert protocol_sha256((task,), _preflight()) != protocol_sha256(
+        (replace(task, follow_ups=()),), _preflight()
+    )
+
+
+@pytest.mark.parametrize("follow_ups", [0, 1, 3])
+def test_the_recorded_tools_and_steps_are_bounded_by_the_number_of_turns(
+    monkeypatch: pytest.MonkeyPatch, follow_ups: int
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=follow_ups))
+    most = (follow_ups + 1) * cohort_module._MAX_RECORDED_TOOLS
+
+    def record(tools: int, steps: int) -> dict[str, object]:
+        return trial_record(
+            cohort_id="cohort-fixture",
+            task=task,
+            repeat=1,
+            preflight=_preflight(),
+            fixture_hash="f" * 64,
+            protocol_hash="e" * 64,
+            observed=_observed(
+                tools=("read_file",) * tools, tool_status=("ok",) * tools, steps=steps
+            ),
+        )
+
+    assert record(most, most)["steps"] == most
+    with pytest.raises(TrialRecordSchemaError):
+        record(most + 1, 1)
+    with pytest.raises(TrialRecordSchemaError):
+        record(1, most + 1)

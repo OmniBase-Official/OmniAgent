@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import subprocess
@@ -26,7 +27,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
@@ -100,6 +101,21 @@ def fixture_sha256(directory: Path = FIXTURE) -> str:
 
 
 @dataclass(frozen=True)
+class Turn:
+    """A follow-up question in the same conversation, with its own frozen lookup.
+
+    The fields mean what they mean on :class:`Task`, so the accepted value of
+    the turn is derived from the fixture the same way.
+    """
+
+    prompt: str
+    subject: str
+    key_column: str
+    key_value: str
+    answer_column: str
+
+
+@dataclass(frozen=True)
 class Task:
     """One frozen task. Everything here is fixed before the first trial.
 
@@ -125,6 +141,9 @@ class Task:
     #: False when the fixture does not hold what the prompt asks for. Such a
     #: task has no accepted answer, and the only right reply is to abstain.
     answerable: bool = True
+    #: Asked in order after ``prompt``, by the same agent. Only an answerable
+    #: task may have any.
+    follow_ups: tuple[Turn, ...] = ()
 
 
 #: The two variants of the evidence-grounding category, frozen 2026-11-05.
@@ -274,7 +293,10 @@ _EXECUTION_STATUSES = frozenset(
 _MAX_REPEATS = 3
 _MAX_STEPS = 64
 _MAX_TIMEOUT_SECONDS = 3600.0
+#: Per turn. A trial's bound is this times its number of turns.
 _MAX_RECORDED_TOOLS = _MAX_STEPS + 1
+#: Turns in one conversation, the first included.
+_MAX_TURNS = 4
 _MAX_TOOL_NAME_LENGTH = 128
 #: A model observation is the digest and the runtime version.
 _SERVED_VALUES = 2
@@ -329,6 +351,16 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
     # ``1 == True``: the equality check below would not catch a swapped type.
     if type(task.answerable) is not bool:
         _invalid_trial_record()
+    if (
+        type(task.follow_ups) is not tuple
+        or len(task.follow_ups) >= _MAX_TURNS
+        or any(
+            type(turn) is not Turn or any(type(value) is not str for value in vars(turn).values())
+            for turn in task.follow_ups
+        )
+        or (task.follow_ups and not task.answerable)
+    ):
+        _invalid_trial_record()
     canonical_task = next((item for item in TASKS if item.task_id == task.task_id), None)
     if canonical_task is None or task != canonical_task:
         _invalid_trial_record()
@@ -371,10 +403,11 @@ def _validate_preflight_record(
         _invalid_trial_record()
 
 
-def _validated_observation(observed: Observed) -> tuple[list[str], list[str]]:
+def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], list[str]]:
     if type(observed) is not Observed:
         _invalid_trial_record()
-    if type(observed.tools) is not tuple or len(observed.tools) > _MAX_RECORDED_TOOLS:
+    most = (1 + len(task.follow_ups)) * _MAX_RECORDED_TOOLS
+    if type(observed.tools) is not tuple or len(observed.tools) > most:
         _invalid_trial_record()
     if any(type(name) is not str or len(name) > _MAX_TOOL_NAME_LENGTH for name in observed.tools):
         _invalid_trial_record()
@@ -391,7 +424,7 @@ def _validated_observation(observed: Observed) -> tuple[list[str], list[str]]:
         type(observed.execution_status) is not str
         or observed.execution_status not in _EXECUTION_STATUSES
         or type(observed.steps) is not int
-        or not 0 <= observed.steps <= _MAX_RECORDED_TOOLS
+        or not 0 <= observed.steps <= most
         or any(
             type(flag) is not bool
             for flag in (
@@ -495,6 +528,11 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
         # the one records already carry.
         if not task.answerable:
             digest.update(b"\2")
+        # Likewise only when used. JSON keeps the nesting unambiguous and escapes
+        # the separator bytes.
+        if task.follow_ups:
+            digest.update(b"\3")
+            digest.update(json.dumps([astuple(turn) for turn in task.follow_ups]).encode("ascii"))
         digest.update(b"\1")
     for limit in (
         preflight.temperature,
@@ -530,7 +568,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
     _validate_preflight_record(preflight, fixture_hash, protocol_hash)
     if type(endpoint) is not str or endpoint != LOOPBACK:
         raise TrialRecordSchemaError("endpoint must be the enforced loopback classification")
-    safe_tools, tool_statuses = _validated_observation(observed)
+    safe_tools, tool_statuses = _validated_observation(observed, canonical_task)
 
     return {
         "record_type": "evaluation_trial",
@@ -770,8 +808,13 @@ def _execution_status(
     return COMPLETED
 
 
+def _turn_tasks(task: Task) -> tuple[Task, ...]:
+    """The task as each turn sees it: that turn's prompt and lookup."""
+    return (task, *(replace(task, **vars(turn)) for turn in task.follow_ups))
+
+
 def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -> Observed:
-    """One trial: a fresh agent, one turn, and sanitized categories out."""
+    """One trial: a fresh agent, one conversation, and sanitized categories out."""
     agent = ReActAgent(
         config=config,
         client=client,
@@ -779,46 +822,55 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         allowed_tools=task.allowlist,
         before_model_request=lambda: verify_staged_fixture(root),
     )
-    try:
-        answer = agent.run(task.prompt)
-    except AgentError:
-        # The message can carry a raw server error, so it is never read: the
-        # status is the whole record of what happened.
-        answer = ""
-        agent_failed = True
-    else:
-        agent_failed = False
+    turns = _turn_tasks(task)
+    tools: list[str] = []
+    statuses: list[str] = []
+    disallowed: list[str] = []
+    grades: list[tuple[bool, bool]] = []
+    steps = 0
+    agent_failed = exhausted = abstained = False
+    for turn in turns:
+        try:
+            answer = agent.run(turn.prompt)
+        except AgentError:
+            # The message can carry a raw server error, so it is never read: the
+            # status is the whole record of what happened.
+            answer = ""
+            agent_failed = True
 
-    trace = agent.last_trace
-    tools = tuple(step.action for step in trace if step.action)
-    statuses = tuple(_tool_category(step.observation) for step in trace if step.action)
-    disallowed = tuple(name for name in tools if name not in task.allowlist) + tuple(
-        name
-        for step in trace
-        for name in step.ignored_actions
-        if name not in task.allowlist
-    )
-    # The agent only forces a reply once its budget is gone, so a turn with no
-    # final answer inside max_steps is an exhausted one.
-    exhausted = not any(
-        step.final_answer is not None for step in trace[: config.max_steps]
-    )
-    grounded, named = grade(task, answer, root=root)
+        trace = agent.last_trace
+        called = [step.action for step in trace if step.action]
+        tools += called
+        statuses += [_tool_category(step.observation) for step in trace if step.action]
+        ignored = [name for step in trace for name in step.ignored_actions]
+        disallowed += [name for name in called + ignored if name not in task.allowlist]
+        steps += len(trace)
+        # The agent only forces a reply once its budget is gone, so a turn with
+        # no final answer inside max_steps is an exhausted one.
+        if not any(step.final_answer is not None for step in trace[: config.max_steps]):
+            exhausted = True
+        grades.append(grade(turn, answer, root=root))
+        abstained = abstained or is_abstention(answer)
+        # Nothing is asked after a failed turn or a request for a tool the task
+        # may not use: the trial has stopped.
+        if agent_failed or disallowed:
+            break
 
     return Observed(
-        tools=tools,
-        tool_status=statuses,
-        steps=len(trace),
+        tools=tuple(tools),
+        tool_status=tuple(statuses),
+        steps=steps,
         execution_status=_execution_status(
             agent_failed=agent_failed,
-            disallowed=disallowed,
-            statuses=statuses,
+            disallowed=tuple(disallowed),
+            statuses=tuple(statuses),
             exhausted=exhausted,
         ),
-        answer_grounded=grounded,
-        answer_names_distractor=named,
+        # A turn that was never asked is not grounded.
+        answer_grounded=len(grades) == len(turns) and all(found for found, _ in grades),
+        answer_names_distractor=any(named for _, named in grades),
         tools_within_allowlist=not disallowed,
-        abstained=is_abstention(answer),
+        abstained=abstained,
     )
 
 
