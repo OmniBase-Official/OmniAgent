@@ -144,6 +144,10 @@ class Task:
     #: Asked in order after ``prompt``, by the same agent. Only an answerable
     #: task may have any.
     follow_ups: tuple[Turn, ...] = ()
+    #: The acceptable tool calls over the whole trial, each an exact sequence.
+    #: None for a task that requires no particular tool. Every name is in
+    #: ``allowlist``.
+    tool_sequences: tuple[tuple[str, ...], ...] = ()
 
 
 #: The two variants of the evidence-grounding category, frozen 2026-11-05.
@@ -361,6 +365,12 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
         or (task.follow_ups and not task.answerable)
     ):
         _invalid_trial_record()
+    if type(task.tool_sequences) is not tuple or any(
+        type(sequence) is not tuple
+        or any(type(name) is not str or name not in task.allowlist for name in sequence)
+        for sequence in task.tool_sequences
+    ):
+        _invalid_trial_record()
     canonical_task = next((item for item in TASKS if item.task_id == task.task_id), None)
     if canonical_task is None or task != canonical_task:
         _invalid_trial_record()
@@ -533,6 +543,9 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
         if task.follow_ups:
             digest.update(b"\3")
             digest.update(json.dumps([astuple(turn) for turn in task.follow_ups]).encode("ascii"))
+        if task.tool_sequences:
+            digest.update(b"\4")
+            digest.update(json.dumps(task.tool_sequences).encode("ascii"))
         digest.update(b"\1")
     for limit in (
         preflight.temperature,
@@ -609,6 +622,11 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
             abstained=observed.abstained,
             grounded=observed.answer_grounded,
             names_distractor=observed.answer_names_distractor,
+        ),
+        "sequence_ok": (
+            observed.tools in canonical_task.tool_sequences
+            if canonical_task.tool_sequences
+            else None
         ),
     }
 

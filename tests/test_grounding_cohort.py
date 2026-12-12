@@ -334,6 +334,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "tools_within_allowlist": True,
         "abstained": False,
         "primary_outcome": "correct",
+        "sequence_ok": None,
     }
 
 
@@ -2709,3 +2710,131 @@ def test_the_recorded_tools_and_steps_are_bounded_by_the_number_of_turns(
         record(most + 1, 1)
     with pytest.raises(TrialRecordSchemaError):
         record(1, most + 1)
+
+
+# --------------------------------------------------------------------------- #
+# frozen tool sequences
+# --------------------------------------------------------------------------- #
+
+_LIST_STEP = "Thought: look\nAction: list_directory\nAction Input: grounding-cohort"
+_TWO_TOOLS = ("read_file", "list_directory")
+_LIST_THEN_READ = ("list_directory", "read_file")
+
+
+def _sequenced_task(
+    *sequences: tuple[str, ...], follow_ups: int = 0
+) -> Task:
+    return replace(
+        _injected_task(follow_ups), allowlist=_TWO_TOOLS, tool_sequences=sequences
+    )
+
+
+@pytest.mark.parametrize(
+    ("calls", "matched"),
+    [
+        (("list_directory", "read_file"), True),
+        (("read_file", "list_directory"), False),
+        (("list_directory", "read_file", "read_file"), False),
+        (("list_directory",), False),
+        ((), False),
+    ],
+    ids=["exact", "wrong-order", "extra-call", "missing-call", "no-call"],
+)
+def test_the_record_says_whether_the_calls_match_a_frozen_sequence(
+    monkeypatch: pytest.MonkeyPatch, calls: tuple[str, ...], matched: bool
+) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(_LIST_THEN_READ))
+    steps = {"list_directory": _LIST_STEP, "read_file": _read_step(task)}
+
+    result, _ = _cohort(task, [*(steps[name] for name in calls), _says(0)])
+
+    record = result.records[0]
+    assert record["tools"] == list(calls)
+    assert record["sequence_ok"] is matched
+    # The sequence is its own measure: the answer is judged as before.
+    assert record["primary_outcome"] == "correct"
+
+
+@pytest.mark.parametrize("name", ["read_file", "list_directory"])
+def test_any_one_of_the_acceptable_sequences_is_enough(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(("read_file",), ("list_directory",)))
+    steps = {"list_directory": _LIST_STEP, "read_file": _read_step(task)}
+
+    result, _ = _cohort(task, [steps[name], _says(0)])
+
+    assert result.records[0]["sequence_ok"] is True
+
+
+def test_the_sequence_covers_every_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, _sequenced_task(_LIST_THEN_READ, follow_ups=1))
+
+    result, _ = _cohort(task, [_LIST_STEP, _says(0), _read_step(task), _says(1)])
+
+    assert result.records[0]["sequence_ok"] is True
+
+
+def test_a_task_that_needs_no_tool_has_no_sequence_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task())
+
+    result, _ = _cohort(task, [_says(0)])
+
+    assert result.records[0]["sequence_ok"] is None
+
+
+class _Names(tuple[str, ...]):
+    pass
+
+
+class _Sequences(tuple[tuple[str, ...], ...]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "sequences",
+    [
+        [("read_file",)],
+        _Sequences((("read_file",),)),
+        (["read_file"],),
+        (_Names(("read_file",)),),
+        ((_Str("read_file"),),),
+        (("read_file",), ("calculate",)),
+    ],
+    ids=["list", "tuple-subclass", "inner-list", "inner-subclass", "name-subclass", "not-allowed"],
+)
+def test_a_malformed_sequence_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, sequences: Any
+) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), tool_sequences=sequences))
+    fake = FakeOpenAI(replies=[])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+def test_the_protocol_hash_covers_the_sequences_and_their_order() -> None:
+    hashes = {
+        protocol_sha256((_sequenced_task(*sequences),), _preflight())
+        for sequences in (
+            (),
+            ((),),
+            (_LIST_THEN_READ,),
+            (tuple(reversed(_LIST_THEN_READ)),),
+            (("list_directory",), ("read_file",)),
+        )
+    }
+
+    assert len(hashes) == 5
