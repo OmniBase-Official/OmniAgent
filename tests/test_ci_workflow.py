@@ -158,6 +158,7 @@ def test_a_reshaped_file_fails_loudly_instead_of_passing() -> None:
 # --------------------------------------------------------------------------- #
 
 WORKFLOWS = WORKFLOW.parent
+SECURITY_WORKFLOW = WORKFLOWS / "security.yml"
 #: ``uses: owner/repo[/path]@<40 hex> # vN[.N.N]``: a commit cannot be moved the way a tag can.
 PINNED = re.compile(r"\s*(?:- )?uses: [\w.-]+(?:/[\w.-]+)+@[0-9a-f]{40} # v\d+(?:\.\d+)*")
 
@@ -237,3 +238,43 @@ def test_ci_workflow_does_not_use_privileged_triggers_or_secrets() -> None:
 
     assert "pull_request_target" not in _workflow_events(text)
     assert not _uses_secret_context(text)
+
+
+def test_security_workflow_scans_pull_requests_pushes_and_on_a_schedule() -> None:
+    text = SECURITY_WORKFLOW.read_text(encoding="utf-8")
+    events = _workflow_events(text)
+
+    assert {"pull_request", "push", "schedule", "workflow_dispatch"} <= events
+    assert "pull_request_target" not in events
+    assert not _uses_secret_context(text)
+
+
+def test_security_workflow_runs_codeql_and_pip_audit() -> None:
+    text = SECURITY_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "github/codeql-action/init@" in text
+    assert "github/codeql-action/analyze@" in text
+    assert "pypa/gh-action-pip-audit@" in text
+    assert "languages: actions, python" in text
+    assert "security-extended" in text
+    assert "virtual-environment: .venv" in text
+    assert "local: true" in text
+    assert "internal-be-careful-allow-failure: true" not in text
+
+
+def test_security_workflow_scopes_code_scanning_permission_to_codeql() -> None:
+    text = SECURITY_WORKFLOW.read_text(encoding="utf-8")
+    lines = text.replace("\r\n", "\n").splitlines()
+    codeql = _block(lines, "codeql", 2)
+    permissions = _block(codeql, "permissions", 4)
+
+    assert any(line.strip() == "contents: read" for line in permissions)
+    assert any(line.strip() == "security-events: write" for line in permissions)
+    assert any(line.strip() == "actions: read" for line in permissions)
+    assert "permissions:\n  contents: read" in text
+
+
+def test_security_workflow_does_not_upload_codeql_results_from_fork_prs() -> None:
+    text = SECURITY_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "upload: ${{ github.event.pull_request.head.repo.fork && 'never' || 'always' }}" in text
