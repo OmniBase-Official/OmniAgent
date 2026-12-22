@@ -258,10 +258,15 @@ python -m venv .venv
 ```
 
 ```bash
-pip install -e .
+pip install .
 ```
 
 On Linux, activate with `source .venv/bin/activate`.
+
+After installing OmniAgent, start the interactive CLI with `omniagent`. The
+installed command also accepts `--ask`, `--tool`, and the other CLI options
+shown below. `python main.py` remains available when running from a source
+checkout. For example, `omniagent --ask "What is 2 + 2?"` sends one question.
 
 To work on OmniAgent itself, install the lint/type/test toolchain too:
 
@@ -281,6 +286,12 @@ pip install -e ".[training]"
 ## Usage
 
 Interactive REPL:
+
+```bash
+omniagent
+```
+
+From a source checkout, the equivalent command is:
 
 ```bash
 python main.py

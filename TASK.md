@@ -2,19 +2,19 @@
 
 ## Goal
 
-TBD
+Prepare the CLI-first 0.1.0 package for installation from wheel and source distribution.
 
 ## Done
 
-The repository contains `ARCHITECTURE.md`, `PRD.md`, `TASK.md`, `API.md`, and `.github/copilot-instructions.md`.
+The project defines an `omniagent` console command, documents that a stable Python import API is not promised, tests wheel and source-distribution contents plus installed CLI behavior on Windows, and pins the optional training Transformers dependency to the Dependabot-patched version. Both artifacts also installed with resolved runtime dependencies in fresh Windows virtual environments.
 
 ## Next
 
-TBD
+Run hosted Linux and Windows checks, verify Dependabot closes the Transformers alert after merge, and address any remaining alerts before publishing a release.
 
 ## Open edge cases
 
-Product details not established by `AGENTS.md`, `README.md`, or the frozen contract remain `TBD`.
+Fresh-environment installation was verified on Windows only. Dependabot still reports the Transformers alert in both repositories and identifies `requirements.txt`, which currently has no Transformers entry, while the optional training pin lives in `pyproject.toml`; verify alert closure after merge. Training-model compatibility after the Transformers update and Gitleaks triage remain unverified.
 
 ## Verify
 

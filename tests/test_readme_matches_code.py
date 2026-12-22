@@ -86,6 +86,15 @@ def test_readme_documents_supported_platforms_and_ci() -> None:
     assert "macOS/Linux" not in markdown
 
 
+def test_readme_documents_the_installed_cli_command() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+
+    assert "pip install ." in markdown
+    assert "After installing OmniAgent, start the interactive CLI with `omniagent`." in markdown
+    assert '`omniagent --ask "What is 2 + 2?"`' in markdown
+    assert "`python main.py` remains available when running from a source" in markdown
+
+
 def test_readme_powershell_tool_input_matches_json() -> None:
     markdown = README_PATH.read_text(encoding="utf-8")
     prefix = "python main.py --tool read_file --tool-input "
