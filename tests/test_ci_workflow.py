@@ -237,3 +237,23 @@ def test_ci_workflow_does_not_use_privileged_triggers_or_secrets() -> None:
 
     assert "pull_request_target" not in _workflow_events(text)
     assert not _uses_secret_context(text)
+
+
+def test_linux_ci_installs_wheel_and_sdist_in_fresh_virtual_environments() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "name: Linux / fresh wheel and sdist installs" in text
+    assert 'python -m venv "$package_dir/wheel-env"' in text
+    assert 'python -m venv "$package_dir/sdist-env"' in text
+    assert (
+        '"$package_dir/wheel-env/bin/python" -m pip install '
+        '"$package_dir"/wheel/omniagent-*.whl'
+    ) in text
+    assert (
+        '"$package_dir/sdist-env/bin/python" -m pip install '
+        '"$package_dir"/sdist/omniagent-*.tar.gz'
+    ) in text
+    assert text.count('"$package_dir/wheel-env/bin/python" -m pip check') == 1
+    assert text.count('"$package_dir/sdist-env/bin/python" -m pip check') == 1
+    assert text.count('"$package_dir/wheel-env/bin/omniagent" --help') == 1
+    assert text.count('"$package_dir/sdist-env/bin/omniagent" --help') == 1

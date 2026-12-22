@@ -10,11 +10,11 @@ The project defines an `omniagent` console command, documents that a stable Pyth
 
 ## Next
 
-Run hosted Linux and Windows checks, verify Dependabot closes the Transformers alert after merge, and address any remaining alerts before publishing a release.
+Run the new hosted Linux wheel and sdist installs plus Windows regression checks on this follow-up branch. Verify Dependabot alert status after the dependency change reaches the branch GitHub evaluates, and address remaining alerts before publishing a release.
 
 ## Open edge cases
 
-Fresh-environment installation was verified on Windows only. Dependabot still reports the Transformers alert in both repositories and identifies `requirements.txt`, which currently has no Transformers entry, while the optional training pin lives in `pyproject.toml`; verify alert closure after merge. Training-model compatibility after the Transformers update and Gitleaks triage remain unverified.
+Fresh-environment installation was verified on Windows only; the new Linux clean-install workflow step has not run yet. Dependabot status could not be rechecked through the available GitHub connector, and the previously observed alert identifies `requirements.txt`, which currently has no Transformers entry, while the optional training pin lives in `pyproject.toml`. Training-model compatibility after the Transformers update and Gitleaks triage remain unverified.
 
 ## Verify
 
