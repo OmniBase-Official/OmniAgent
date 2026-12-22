@@ -86,6 +86,14 @@ def test_readme_documents_supported_platforms_and_ci() -> None:
     assert "macOS/Linux" not in markdown
 
 
+def test_readme_documents_patch_preview_as_opt_in_and_non_writing() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+    usage = markdown.split("## Usage", maxsplit=1)[1].split("\n## ", maxsplit=1)[0]
+
+    assert "python main.py --preview-patches" in usage
+    assert "It never applies or saves the" in usage
+
+
 def test_readme_powershell_tool_input_matches_json() -> None:
     markdown = README_PATH.read_text(encoding="utf-8")
     prefix = "python main.py --tool read_file --tool-input "

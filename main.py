@@ -11,6 +11,7 @@ import argparse
 import logging
 import os
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,7 +25,14 @@ from agent import (
 )
 from config import DEFAULT_CONFIG_NAME, LOG_LEVELS, ConfigError, render, resolve
 from sandbox import SandboxError, without_own_transcripts, workspace_scope
-from tools import FIXED_TOOL_ALLOWLIST, TOOLS, run_tool
+from tools import (
+    FIXED_PREVIEW_TOOL_ALLOWLIST,
+    FIXED_TOOL_ALLOWLIST,
+    PREVIEW_TOOLS,
+    TOOLS,
+    run_tool,
+)
+from version import __version__
 
 BANNER = r"""
   ___                  _    _                 _
@@ -45,6 +53,7 @@ Commands:
   /quit     exit (also: /exit, or Ctrl-C)
 
 Anything else is sent to the agent as a question.
+The optional preview tool is available only with --preview-patches and never edits files.
 """
 
 
@@ -88,6 +97,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="omniagent",
         description="A local-only ReAct agent running on Ollama.",
     )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Show the installed version and exit.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ask", metavar="QUESTION", help="Answer one question and exit.")
     mode.add_argument(
@@ -100,6 +115,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         metavar="INPUT",
         help="Raw input for --tool; omit it for tools with optional or no arguments.",
+    )
+    parser.add_argument(
+        "--preview-patches",
+        action="store_true",
+        help="Enable interactive, read-only patch previews. No files are changed.",
     )
     parser.add_argument(
         "--config", type=Path, help=f"Config file to read (default: ./{DEFAULT_CONFIG_NAME})."
@@ -165,6 +185,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.tool_input and args.tool is None:
         parser.error("--tool-input requires --tool.")
+    if args.preview_patches and (
+        args.ask is not None or args.tool is not None or args.print_config
+    ):
+        parser.error("--preview-patches is available only in the interactive REPL.")
     return args
 
 
@@ -261,9 +285,20 @@ def answer(agent: ReActAgent, question: str) -> int:
     return 0
 
 
-def direct_tool(name: str, tool_input: str) -> int:
+def direct_tool(
+    name: str,
+    tool_input: str,
+    *,
+    allowed_tools: Collection[str] | None = None,
+    preview_tools: Collection[str] = (),
+) -> int:
     """Run a deterministic, allow-listed tool without starting the model."""
-    result = run_tool(name, tool_input)
+    result = run_tool(
+        name,
+        tool_input,
+        allowed_tools=allowed_tools,
+        preview_tools=preview_tools,
+    )
     if result.startswith("Error:"):
         print(Style.red(f"\nOmniAgent: {result}\n"))
         return 2
@@ -291,7 +326,10 @@ def repl(agent: ReActAgent) -> int:
             print(Style.dim(HELP_TEXT))
             continue
         if command == "/tools":
-            for tool in TOOLS.values():
+            for name in (*TOOLS, *PREVIEW_TOOLS):
+                if name not in agent.allowed_tools:
+                    continue
+                tool = TOOLS.get(name) or PREVIEW_TOOLS[name]
                 print(f"  {Style.bold(tool.signature)}\n    {tool.description}")
             print()
             continue
@@ -301,7 +339,12 @@ def repl(agent: ReActAgent) -> int:
             if not name:
                 print(Style.red("Usage: /tool <name> [input]"))
                 continue
-            direct_tool(name, tool_input if separator else "")
+            direct_tool(
+                name,
+                tool_input if separator else "",
+                allowed_tools=agent.allowed_tools,
+                preview_tools=agent.preview_tools,
+            )
             continue
         if command == "/tool":
             print(Style.red("Usage: /tool <name> [input]"))
@@ -368,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             config=settings.agent_config(),
             printer=lambda text: print(Style.dim(text)),
             workspace=workspace,
+            preview_tools=FIXED_PREVIEW_TOOL_ALLOWLIST if args.preview_patches else (),
         )
         if not preflight(agent):
             return 1

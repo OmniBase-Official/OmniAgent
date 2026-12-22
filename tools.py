@@ -30,6 +30,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import observability as obs
 from config_inspection import inspect_config_precedence as _inspect_config_precedence
+from patch_preview import (
+    MAX_PATCH_PREVIEW_CHARS,
+    MAX_PATCH_REPLACEMENT_CHARS,
+    preview_patch,
+)
 from sandbox import (
     _BINARY_SNIFF_BYTES,
     MAX_READ_CHARS,
@@ -311,6 +316,9 @@ FIXED_TOOL_ALLOWLIST = frozenset(
     }
 )
 
+# Optional capability enabled only by the interactive --preview-patches mode.
+FIXED_PREVIEW_TOOL_ALLOWLIST = frozenset({"preview_patch"})
+
 # This bounded static inspection is an internal capability, not a tool.
 FIXED_INTERNAL_CAPABILITY_ALLOWLIST = frozenset({"inspect_default_model_cli"})
 
@@ -342,13 +350,27 @@ def _describe_fields(tool: Tool[Any]) -> str:
     return "\n".join(lines)
 
 
-def describe_tools() -> str:
+def _allowed_tool_items(
+    allowed_tools: Collection[str] | None = None,
+) -> Iterator[Tool[Any]]:
+    if allowed_tools is None:
+        yield from TOOLS.values()
+    else:
+        for name, tool in TOOLS.items():
+            if name in allowed_tools:
+                yield tool
+    for name, tool in PREVIEW_TOOLS.items():
+        if allowed_tools is not None and name in allowed_tools:
+            yield tool
+
+
+def describe_tools(allowed_tools: Collection[str] | None = None) -> str:
     """Render the tool catalogue for injection into the system prompt.
 
     Generated from the schemas, so the prompt cannot drift away from the code.
     """
     blocks = []
-    for tool in TOOLS.values():
+    for tool in _allowed_tool_items(allowed_tools):
         block = f"- {tool.signature}\n  {tool.description}"
         fields = _describe_fields(tool)
         if fields:
@@ -362,8 +384,8 @@ def describe_tools() -> str:
     return "\n".join(blocks)
 
 
-def tool_names() -> str:
-    return ", ".join(TOOLS)
+def tool_names(allowed_tools: Collection[str] | None = None) -> str:
+    return ", ".join(tool.name for tool in _allowed_tool_items(allowed_tools))
 
 
 # --------------------------------------------------------------------------- #
@@ -438,17 +460,20 @@ def run_tool(
     tool_input: str,
     *,
     allowed_tools: Collection[str] | None = None,
+    preview_tools: Collection[str] = (),
 ) -> str:
     """Dispatch to a tool by name, returning its Observation text."""
     normalized_name = name.strip()
-    if normalized_name not in FIXED_TOOL_ALLOWLIST:
+    enabled_preview_tools = FIXED_PREVIEW_TOOL_ALLOWLIST & frozenset(preview_tools)
+    available_tools = FIXED_TOOL_ALLOWLIST | enabled_preview_tools
+    if normalized_name not in available_tools:
         obs.event(
             "tool.unknown",
             logger=_log,
             level=logging.WARNING,
             status="rejected",
         )
-        available = ", ".join(name for name in TOOLS if name in FIXED_TOOL_ALLOWLIST)
+        available = tool_names(available_tools)
         return (
             f"Error: there is no tool called {name!r}, and naming one does not create "
             f"the capability. If no available tool can get the information, then you "
@@ -456,7 +481,7 @@ def run_tool(
             f"{available}."
         )
 
-    task_allowlist = FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
+    task_allowlist = available_tools if allowed_tools is None else allowed_tools
     if normalized_name not in task_allowlist:
         obs.event(
             "tool.unknown",
@@ -466,7 +491,7 @@ def run_tool(
         )
         return "Error: tool is not allowed for this task."
 
-    tool = TOOLS.get(normalized_name)
+    tool = TOOLS.get(normalized_name) or PREVIEW_TOOLS.get(normalized_name)
     if tool is None:
         obs.event(
             "tool.unknown",
@@ -485,7 +510,7 @@ def run_tool(
             f"Error: there is no tool called {name!r}, and naming one does not create "
             f"the capability. If nothing in this list can get the information, then you "
             f"cannot find it out, and saying so is the answer -- do not supply the value "
-            f"yourself. Available tools are: {tool_names()}."
+            f"yourself. Available tools are: {tool_names(available_tools)}."
         )
 
     try:
@@ -1282,12 +1307,33 @@ class ConfigPrecedenceArgs(ToolArgs):
     )
 
 
+class PreviewPatchArgs(ToolArgs):
+    path: str = Field(
+        min_length=1,
+        max_length=1_000,
+        description="Workspace-relative path to one existing source file.",
+    )
+    old_text: str = Field(
+        min_length=1,
+        max_length=MAX_PATCH_REPLACEMENT_CHARS,
+        description="Exact text that must occur once in the current file.",
+    )
+    new_text: str = Field(
+        max_length=MAX_PATCH_REPLACEMENT_CHARS,
+        description="Replacement text for the preview. It is never written to disk.",
+    )
+
+
 def _run_file_info(args: FileInfoArgs) -> str:
     return file_info(args.path)
 
 
 def _run_config_precedence(args: ConfigPrecedenceArgs) -> str:
     return inspect_config_precedence(args.path)
+
+
+def _run_preview_patch(args: PreviewPatchArgs) -> str:
+    return preview_patch(get_workspace(), args.path, args.old_text, args.new_text)
 
 
 TOOLS["file_info"] = Tool(
@@ -1345,3 +1391,20 @@ TOOLS["search_text"] = Tool(
     run=_run_search_text,
     example='{"query": "def main", "path": "."}',
 )
+
+PREVIEW_TOOLS: dict[str, Tool[Any]] = {
+    "preview_patch": Tool(
+        name="preview_patch",
+        description=(
+            "Build a read-only diff for one exact, unique replacement in one existing workspace "
+            f"file. Each text is limited to {MAX_PATCH_REPLACEMENT_CHARS} characters and the "
+            f"preview to {MAX_PATCH_PREVIEW_CHARS} characters. It never changes the file. Use only "
+            "when interactive patch preview mode is enabled."
+        ),
+        args_model=PreviewPatchArgs,
+        run=_run_preview_patch,
+        example=(
+            '{"path":"src.py","old_text":"return 1","new_text":"return 2"}'
+        ),
+    )
+}

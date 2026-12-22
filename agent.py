@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import logging
 import re
 import threading
@@ -24,6 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from importlib import import_module
+from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -37,11 +39,13 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel, Field, field_validator
 
 import observability as obs
-from sandbox import Workspace, workspace_scope
+from sandbox import SandboxError, Workspace, workspace_scope
 from tools import (
     FIXED_INTERNAL_CAPABILITY_ALLOWLIST,
+    FIXED_PREVIEW_TOOL_ALLOWLIST,
     FIXED_TOOL_ALLOWLIST,
     NO_ARG_INPUTS,
+    PREVIEW_TOOLS,
     TOOLS,
     describe_tools,
     inspect_default_model_cli,
@@ -628,6 +632,20 @@ def _line_action_value(line: str) -> str | None:
     return line[index + 1 :]
 
 
+def _preview_input_path(action_input: str | None) -> str | None:
+    """Return a literal JSON path, or ``None`` when the tool input is unclear."""
+    if action_input is None:
+        return None
+    try:
+        payload = json.loads(action_input)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    path = payload.get("path")
+    return path if isinstance(path, str) and path else None
+
+
 def _ignored_action_names(text: str, dispatched_action: str | None = None) -> tuple[str, ...]:
     """Collect ordered, unique line-anchored tool names other than the dispatch."""
     names: list[str] = []
@@ -767,6 +785,67 @@ def _clean_action_input(raw: str) -> str:
     return value
 
 
+PREVIEW_PATCH_GUIDANCE = """CODING TASK GUIDANCE
+
+- For named paths, inspect each file directly with read_file before searching broadly. Use the
+  exact path spelling from the successful read_file call for preview_patch.
+- When a request names multiple paths, read every named path before previewing any file.
+- When paths are not named, inspect only one relevant directory listing before reading a candidate.
+  Do not search the workspace root with a generic query.
+- After an observation, do not repeat the same tool call. Use its result or ask a focused question.
+- Use old_text exactly as it appears in read_file output and replace only the requested lines.
+  Make new_text implement the requested outcome, compare each preview with the request, and
+  correct mismatches before presenting it. If unsure, ask instead of guessing.
+- If multiple files, functions, or behaviors could match, ask which target the user means. If
+  repeated text is in multiple functions, include the complete named function in old_text so it
+  appears only once in the whole file.
+- If the requested old and new text are identical, explain that no change is needed without
+  requesting a preview. If tests or instructions conflict, explain the conflict and ask which
+  expected behavior to follow before previewing.
+- For test-guided requests without paths, list the root and test directory once, read one matching
+  test, follow its import to the source module, then read the source before previewing.
+- For multi-file requests, make one successful preview for every requested file before finalizing.
+  Keep replacements minimal.
+- You have no command-running tool. Do not claim tests ran or passed unless a tool ran them.
+- When asked to run tests, explicitly say that tests were not run.
+- A preview is not an applied change. Explain what remains for the user to review or test.
+"""
+
+_PREVIEW_RUT_STOP_ANSWER = (
+    "I stopped because the same tool call repeated without progress. "
+    "Please clarify the target or provide more detail."
+)
+_PREVIEW_DUPLICATE_TEXT_HINT = (
+    "The selected old_text is missing or repeated. Re-read the target and include the complete "
+    "named function in old_text so it appears once in the whole file."
+)
+_PREVIEW_FAILURE_STOP_ANSWER = (
+    "I could not produce a valid preview after repeated attempts. "
+    "I did not run any tests. Please confirm the file path and intended change."
+)
+_PREVIEW_TEST_NOT_RUN_ANSWER = (
+    "I did not run any tests. This preview-only mode cannot execute commands."
+)
+_TEST_GUIDED_REQUEST_RE = re.compile(r"\btest(?:s|[- ]guided|[- ]driven)?\b", re.IGNORECASE)
+_TEST_READ_REQUIRED = (
+    "Error: preview_patch was not run because a relevant test must be read first."
+)
+_TEST_EXECUTION_REQUEST_RE = re.compile(
+    r"\b(?:run|execute|rerun|re-run)\b.{0,80}\b(?:pytest|tests?|test suite)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_TEST_NOT_RUN_RE = re.compile(
+    r"\b(?:not|never|didn't|did not|wasn't|was not|haven't|have not)\b"
+    r".{0,24}\b(?:run|execute|rerun|re-run)\b",
+    re.IGNORECASE,
+)
+_TEST_SUCCESS_CLAIM_RE = re.compile(
+    r"\b(?:pytest|tests?|test suite)\b.{0,48}\b(?:passed|succeeded|green)\b|"
+    r"\b(?:passed|succeeded|green)\b.{0,48}\b(?:pytest|tests?|test suite)\b",
+    re.IGNORECASE,
+)
+
+
 class ReActAgent:
     """A ReAct agent backed by a local Ollama model."""
 
@@ -780,6 +859,7 @@ class ReActAgent:
         *,
         allowed_capabilities: Collection[str] | None = None,
         workspace: Workspace | None = None,
+        preview_tools: Collection[str] = (),
     ) -> None:
         """Build an agent.
 
@@ -791,9 +871,11 @@ class ReActAgent:
         self._print = printer
         self._before_model_request = before_model_request
         self.workspace = workspace
-        self.allowed_tools = frozenset(
-            FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
-        ) & FIXED_TOOL_ALLOWLIST
+        self.preview_tools = FIXED_PREVIEW_TOOL_ALLOWLIST & frozenset(preview_tools)
+        self.allowed_tools = (
+            frozenset(FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools)
+            & FIXED_TOOL_ALLOWLIST
+        ) | self.preview_tools
         requested_capabilities = allowed_capabilities
         if requested_capabilities is None:
             requested_capabilities = (
@@ -810,9 +892,15 @@ class ReActAgent:
         # What a message or log may say about the endpoint: its classification,
         # never the configured URL.
         self._endpoint_class = validate_openai_client_endpoint(self.client)
-        self.system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
-            tools=describe_tools(), tool_names=tool_names()
+        prompt_tools = (
+            FIXED_TOOL_ALLOWLIST | self.preview_tools if self.preview_tools else None
         )
+        self.system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
+            tools=describe_tools(prompt_tools),
+            tool_names=tool_names(prompt_tools),
+        )
+        if self.preview_tools:
+            self.system_prompt = f"{self.system_prompt}\n\n{PREVIEW_PATCH_GUIDANCE}"
         # Long-term memory: only user questions and final answers, so the
         # scratchpad from an earlier turn never pollutes the next one.
         self.history: list[ChatCompletionMessageParam] = []
@@ -831,7 +919,7 @@ class ReActAgent:
             level=logging.INFO,
             # api_key is redacted by the formatter, which this proves.
             config=self.config.model_dump(),
-            tools=list(TOOLS),
+            tools=[*TOOLS, *(name for name in PREVIEW_TOOLS if name in self.preview_tools)],
             # The exporter replays this verbatim as the system turn, and the
             # digest tells runs made with different prompts apart.
             system_prompt=self.system_prompt,
@@ -993,6 +1081,9 @@ class ReActAgent:
             return self._run_config_inspection_route(question, started, wants_model_cli)
 
         scratchpad: list[ChatCompletionMessageParam] = [_user(question)]
+        repeated_preview_calls: set[tuple[str, str]] = set()
+        read_paths: set[Path] = set()
+        preview_failures = 0
 
         for iteration in range(1, self.config.max_steps + 1):
             with obs.bind(step=iteration):
@@ -1043,9 +1134,46 @@ class ReActAgent:
                     step.observation = "(format correction sent)"
                     continue
 
-                observation = self._invoke_tool(step)
+                signature = (step.action or "", step.action_input or "")
+                if self.preview_tools and signature in repeated_preview_calls:
+                    obs.event(
+                        "agent.step.final_answer",
+                        logger=_log,
+                        thought=step.thought,
+                        answer=_PREVIEW_RUT_STOP_ANSWER,
+                    )
+                    return self._finish(
+                        question, _PREVIEW_RUT_STOP_ANSWER, started, iteration
+                    )
+
+                observation, preview_gate_rejected = self._invoke_turn_tool(
+                    step,
+                    read_paths,
+                    repeated_preview_calls,
+                    test_guided=_TEST_GUIDED_REQUEST_RE.search(question) is not None,
+                )
+                if (
+                    self.preview_tools
+                    and step.action == "preview_patch"
+                    and "old text must appear exactly once" in observation
+                ):
+                    observation = f"{observation}\n{_PREVIEW_DUPLICATE_TEXT_HINT}"
+                    step.observation = observation
                 if step.action not in self.allowed_tools:
                     return ""
+                preview_failures, should_stop = self._update_preview_failures(
+                    step, observation, preview_gate_rejected, preview_failures
+                )
+                if should_stop:
+                    obs.event(
+                        "agent.step.final_answer",
+                        logger=_log,
+                        thought=step.thought,
+                        answer=_PREVIEW_FAILURE_STOP_ANSWER,
+                    )
+                    return self._finish(
+                        question, _PREVIEW_FAILURE_STOP_ANSWER, started, iteration
+                    )
                 # The rut check below still sees the whole thing; only what the
                 # model is asked to read again is capped.
                 shown = cap_observation(observation, self.config.max_observation_tokens)
@@ -1054,6 +1182,8 @@ class ReActAgent:
                 intervention = self._check_for_a_rut(step, observation, attempts)
                 if intervention is not None:
                     scratchpad.append(_user(intervention))
+                    if self.preview_tools:
+                        repeated_preview_calls.add(signature)
 
         # Out of steps: ask for the best answer it can give from what it has.
         obs.event(
@@ -1160,6 +1290,233 @@ class ReActAgent:
             "your Final Answer."
         )
 
+    def _invoke_turn_tool(
+        self,
+        step: Step,
+        read_paths: set[Path],
+        repeated_preview_calls: set[tuple[str, str]],
+        *,
+        test_guided: bool,
+    ) -> tuple[str, bool]:
+        """Enforce preview grounding and track successful reads for this turn."""
+        preview_gate_rejected = False
+        preview_path = (
+            _preview_input_path(step.action_input)
+            if step.action == "preview_patch"
+            else None
+        )
+        preview_key = (
+            None if preview_path is None else self._preview_path_key(preview_path)
+        )
+        test_read_block = self._test_guided_preview_block(
+            step, read_paths, preview_key, test_guided
+        )
+        if test_read_block is not None:
+            step.observation = test_read_block
+            return test_read_block, True
+        if self.preview_tools and step.action == "preview_patch":
+            if preview_key is None or preview_key not in read_paths:
+                preview_gate_rejected = True
+                observation = (
+                    "Error: preview_patch was not run because its target must be read first."
+                )
+                if (
+                    preview_path is not None
+                    and preview_key is not None
+                    and "read_file" in self.allowed_tools
+                ):
+                    read_step = Step(
+                        thought="Read the requested preview target.",
+                        action="read_file",
+                        action_input=json.dumps({"path": preview_path}),
+                    )
+                    read_result = self._invoke_tool(read_step, trace_observation=False)
+                    if not read_result.startswith("Error:"):
+                        read_key = self._preview_path_key(preview_path)
+                        if read_key is not None:
+                            read_paths.add(read_key)
+                            repeated_preview_calls.clear()
+                        observation += (
+                            " I read the target file. Use its contents to prepare an exact "
+                            "replacement before retrying.\n"
+                            f"read_file result:\n{read_result}"
+                        )
+                    else:
+                        observation += f"\nread_file result: {read_result}"
+                step.observation = observation
+                self._trace_observation(observation)
+            else:
+                observation = self._invoke_tool(step)
+        else:
+            observation = self._invoke_tool(step)
+
+        if (
+            self.preview_tools
+            and step.action == "read_file"
+            and not observation.startswith("Error:")
+        ):
+            read_path = _preview_input_path(step.action_input)
+            if read_path is not None:
+                read_key = self._preview_path_key(read_path)
+                if read_key is not None:
+                    read_paths.add(read_key)
+                    repeated_preview_calls.clear()
+        return observation, preview_gate_rejected
+
+    def _test_guided_preview_block(
+        self,
+        step: Step,
+        read_paths: set[Path],
+        target_path: Path | None,
+        test_guided: bool,
+    ) -> str | None:
+        """Refuse an ungrounded test-guided preview and read its relevant files."""
+        if (
+            not self.preview_tools
+            or step.action != "preview_patch"
+            or not test_guided
+            or self._has_read_test_file(read_paths, target_path)
+        ):
+            return None
+        observation = _TEST_READ_REQUIRED
+        read_results: list[tuple[str, str]] = []
+        if target_path is not None and self._is_test_path(target_path):
+            target_result = self._read_preview_file_for_turn(target_path, read_paths)
+            if target_result is not None:
+                read_results.append(("test file", target_result))
+        else:
+            test_result = self._read_matching_test_for_preview(target_path, read_paths)
+            if test_result is not None:
+                read_results.append(("matching test", test_result))
+                if target_path is not None:
+                    target_result = self._read_preview_file_for_turn(target_path, read_paths)
+                    if target_result is not None:
+                        read_results.append(("preview target", target_result))
+        if read_results:
+            observation += (
+                " I read relevant workspace files. Use the test's expected behavior and "
+                "implementation before retrying."
+            )
+            for label, content in read_results:
+                observation += f"\n{label}:\n{content}"
+        self._trace_observation(observation)
+        return observation
+
+    def _read_matching_test_for_preview(
+        self, target_path: Path | None, read_paths: set[Path]
+    ) -> str | None:
+        """Read one conventional test candidate for an ungrounded preview request."""
+        if target_path is None:
+            return None
+        for candidate in self._matching_test_paths(target_path):
+            result = self._read_workspace_file_for_preview(candidate, read_paths)
+            if result is not None:
+                return result
+        return None
+
+    def _read_preview_file_for_turn(
+        self, target_path: Path, read_paths: set[Path]
+    ) -> str | None:
+        """Read the resolved preview target through the ordinary read tool."""
+        if self.workspace is None:
+            return None
+        try:
+            relative = target_path.relative_to(self.workspace.root)
+        except ValueError:
+            return None
+        return self._read_workspace_file_for_preview(relative.as_posix(), read_paths)
+
+    def _read_workspace_file_for_preview(
+        self, candidate: str, read_paths: set[Path]
+    ) -> str | None:
+        """Read one sandbox-resolved workspace file and record its tool step."""
+        key = self._preview_path_key(candidate)
+        if key is None:
+            return None
+        if key in read_paths:
+            return None
+        read_step = Step(
+            thought="Read a workspace file required for preview grounding.",
+            action="read_file",
+            action_input=json.dumps({"path": candidate}),
+        )
+        result = self._invoke_tool(read_step, trace_observation=False)
+        if result.startswith("Error:"):
+            return None
+        read_paths.add(key)
+        read_step.observation = result
+        self.last_trace.append(read_step)
+        return result
+
+    def _preview_path_key(self, candidate: str) -> Path | None:
+        """Resolve preview gating paths through the configured workspace."""
+        if self.workspace is None:
+            return None
+        try:
+            return self.workspace.resolve(candidate)
+        except (OSError, RuntimeError, SandboxError, ValueError):
+            return None
+
+    def _has_read_test_file(self, read_paths: set[Path], target_path: Path | None) -> bool:
+        """Whether this turn read a conventional test named for the preview target."""
+        if self.workspace is None or target_path is None:
+            return False
+        if target_path in read_paths and self._is_test_path(target_path):
+            return True
+        target_stem = target_path.stem.casefold()
+        for path in read_paths:
+            try:
+                relative = path.relative_to(self.workspace.root)
+            except ValueError:
+                continue
+            test_name = relative.stem.casefold()
+            if test_name in {f"test_{target_stem}", f"{target_stem}_test"}:
+                return True
+        return False
+
+    def _is_test_path(self, path: Path) -> bool:
+        """Whether a workspace path follows a conventional test-file naming rule."""
+        if self.workspace is None:
+            return False
+        try:
+            relative = path.relative_to(self.workspace.root)
+        except ValueError:
+            return False
+        if any(part.casefold() in {"test", "tests"} for part in relative.parts):
+            return True
+        name = relative.stem.casefold()
+        return name.startswith("test_") or name.endswith("_test")
+
+    def _matching_test_paths(self, target_path: Path) -> tuple[str, ...]:
+        """Build a small set of conventional test paths for one resolved target."""
+        if self.workspace is None:
+            return ()
+        stem = target_path.stem
+        suffix = target_path.suffix
+        return (
+            f"tests/test_{stem}{suffix}",
+            f"tests/{stem}_test{suffix}",
+            f"test_{stem}{suffix}",
+            f"{stem}_test{suffix}",
+        )
+
+    def _update_preview_failures(
+        self,
+        step: Step,
+        observation: str,
+        preview_gate_rejected: bool,
+        failures: int,
+    ) -> tuple[int, bool]:
+        """Count actual preview tool failures and indicate the stop threshold."""
+        if (
+            not self.preview_tools
+            or step.action != "preview_patch"
+            or preview_gate_rejected
+        ):
+            return failures, False
+        updated = failures + 1 if observation.startswith("Error:") else 0
+        return updated, updated >= self.config.max_repeated_actions
+
     def _invoke_tool(self, step: Step, *, trace_observation: bool = True) -> str:
         """Run the tool a step asked for, logging the call and its result."""
         tool_name = step.action or ""
@@ -1178,6 +1535,7 @@ class ReActAgent:
                 tool_name,
                 step.action_input or "",
                 allowed_tools=self.allowed_tools,
+                preview_tools=self.preview_tools,
             )
         else:
             observation = "Error: tool is not allowed for this task."
@@ -1213,6 +1571,16 @@ class ReActAgent:
                 )
 
     def _finish(self, question: str, answer: str, started: float, steps: int) -> str:
+        if (
+            self.preview_tools
+            and _TEST_EXECUTION_REQUEST_RE.search(question)
+            and not _TEST_NOT_RUN_RE.search(answer)
+        ):
+            answer = (
+                _PREVIEW_TEST_NOT_RUN_ANSWER
+                if _TEST_SUCCESS_CLAIM_RE.search(answer)
+                else f"{answer.rstrip()}\n\n{_PREVIEW_TEST_NOT_RUN_ANSWER}"
+            )
         obs.event(
             "agent.turn.end",
             logger=_log,

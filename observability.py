@@ -34,6 +34,7 @@ FIXED_TOOL_NAMES: Final[frozenset[str]] = frozenset(
         "search_text",
         "file_info",
         "inspect_config_precedence",
+        "preview_patch",
     }
 )
 

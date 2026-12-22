@@ -4,8 +4,9 @@ OmniAgent is a local-only ReAct agent written in Python 3.12. Its frozen MVP bou
 
 ## Core modules
 
-- `agent.py` — ReAct loop, model-client validation, output parsing, tool dispatch, and conversation memory.
+- `agent.py` — ReAct loop, model-client validation, output parsing, tool dispatch, and conversation memory. Preview mode requires a later preview request after the resolved source file was read successfully. Test-guided preview requests require a matching conventional test file to be read first; the agent tries a small set of conventional test paths, reads the target with a match, and requires a retry.
 - `tools.py` — tool implementations, argument schemas, and the tool registry.
+- `patch_preview.py` — validates one exact replacement in a workspace file and returns a bounded diff without writing.
 - `sandbox.py` — workspace path admission and the filesystem boundary used by file tools.
 - `config.py` — settings model and configuration-layer resolution.
 - `config_inspection.py` — static inspection of the configuration resolver's layer order.

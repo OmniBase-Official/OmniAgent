@@ -88,6 +88,7 @@ the context window stays clean across a long session.
 | `search_text(query: str, path: str)` | Finds a literal substring under a path and reports `file:line` matches; defaults to the workspace root. |
 | `file_info(path: str)` | Reports bytes, line count, and first/last lines without returning the file contents. |
 | `inspect_config_precedence(path: str)` | Statically reports config layer order, conditional guards, and the merge overwrite loop from Python source. |
+| `preview_patch(path: str, old_text: str, new_text: str)` | Optional interactive-only tool that returns a bounded single-file diff; it never writes files. |
 
 `calculate` does **not** use `eval()`. The expression is parsed into an AST and
 walked against an explicit allow-list, so `__import__('os').system(...)` and
@@ -263,6 +264,15 @@ pip install -e .
 
 On Linux, activate with `source .venv/bin/activate`.
 
+For a wheel built from the source tree, install the wheel from the directory
+where it was saved and check the installed CLI:
+
+```bash
+python -m pip install ./omniagent-0.1.0-py3-none-any.whl
+omniagent --help
+omniagent --version
+```
+
 To work on OmniAgent itself, install the lint/type/test toolchain too:
 
 ```bash
@@ -284,6 +294,16 @@ Interactive REPL:
 
 ```bash
 python main.py
+```
+
+To let the model propose a patch preview in the interactive REPL, start it with
+`--preview-patches`. The tool requires an exact text match that occurs once and
+returns a bounded diff with the base file digest. It refuses hidden, credential,
+linked, binary, non-UTF-8, and oversized targets. It never applies or saves the
+proposed change. Review the diff and make any accepted change yourself.
+
+```powershell
+python main.py --preview-patches
 ```
 
 One-shot question:

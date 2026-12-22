@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omniagent"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A local-only ReAct agent running on Ollama, with no agent framework."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -13,6 +13,9 @@ dependencies = [
     "openai>=1.40.0,<3.0.0",
     "pydantic>=2.7.0,<3.0.0",
 ]
+
+[project.scripts]
+omniagent = "main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -56,7 +59,12 @@ py-modules = [
     "sandbox",
     "validate_dataset",
     "config",
+    "patch_preview",
+    "version",
 ]
+
+[tool.setuptools.dynamic]
+version = { attr = "version.__version__" }
 
 # --------------------------------------------------------------------------- #
 # mypy - strict, no exceptions. Untyped code does not get merged.
@@ -76,6 +84,8 @@ files = [
     "sandbox.py",
     "validate_dataset.py",
     "config.py",
+    "patch_preview.py",
+    "version.py",
     "dataset_provenance.py",
     "dataset_limits.py",
     "scripts/collect_dataset.py",
