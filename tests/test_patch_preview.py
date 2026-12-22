@@ -957,9 +957,3 @@ def test_cli_passes_preview_capability_only_when_the_flag_is_set(
     assert main.main(["--preview-patches"]) == 0
 
     assert captured[0]["preview_tools"] == FIXED_PREVIEW_TOOL_ALLOWLIST
-
-
-
-
-
-\n
