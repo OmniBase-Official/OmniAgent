@@ -213,9 +213,10 @@ into the dataset.
 
 ## Setup
 
-Supported platforms are Windows and Linux; CI runs the test suite on both with
-Python 3.12. Use with a real model has been tried only on Windows; macOS is not
-supported or tested.
+Supported platforms are Windows and Linux. CI runs the test suite on both with
+Python 3.12 and installs the wheel and source distribution in separate fresh
+Linux environments. Use with a real model has been tried only on Windows;
+macOS is not supported or tested.
 
 ### 1. Get the source
 
@@ -507,9 +508,10 @@ preview its question bank.
   Hidden files and paths outside the workspace are refused, but other readable files inside the
   workspace can be read and shown; point `--workspace` at a folder you trust.
 - A local model can misread a correct tool result or describe a refusal incorrectly. Check what matters with `--verbose` or `--tool`.
-- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12.
-  Real-model use has been tried only on Windows with `qwen2.5-coder:7b`; macOS is not
-  supported or tested. On a 4 GB laptop GPU, a question took roughly 10 to 30 seconds.
+- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12, and
+  Linux CI installs the wheel and source distribution in separate fresh virtual environments.
+  Real-model use has been tried only on Windows with `qwen2.5-coder:7b`; macOS is not supported or
+  tested. On a 4 GB laptop GPU, a question took roughly 10 to 30 seconds.
 
 ---
 

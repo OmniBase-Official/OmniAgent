@@ -28,7 +28,7 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 - CI actions are pinned to full commit SHAs (checkout v7.0.1, setup-python v7.1.0) and the checkout no longer leaves its token in the work tree.
 - A `ReActAgent` runs one question at a time: a second `run()`, or `reset()` while a run is in progress, now raises `AgentBusyError`. Use one agent per concurrent caller.
 - The CI workflow now also runs for pushes and pull requests to the integration branch, `integration/canonical-20261122`.
-- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12. Real-model use has been tried only on Windows; macOS is not supported or tested.
+- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12, and Linux CI installs the wheel and source distribution in separate fresh virtual environments. Real-model use has been tried only on Windows; macOS is not supported or tested.
 - The default model endpoint is the loopback IP literal `127.0.0.1`, and the printed endpoint no longer appears in messages
   or logs.
 - `read_file` refuses a file it cannot return in full, and the too-long error ends with the exact next call.
