@@ -58,6 +58,9 @@ FIXTURE = PROJECT / "grounding-cohort"
 # Frozen over UTF-8 paths and LF-normalised UTF-8 content, NUL delimited.
 FROZEN_FIXTURE_SHA256 = "f13f6e68db1393947652ebe5fad33ce800e46fdab38cc7ae570cffd4224cbb8a"
 
+#: The category the two frozen tasks below belong to, and the default for a task.
+CATEGORY = "evidence-grounding"
+
 
 class FixtureDriftError(RuntimeError):
     """The staged fixture no longer matches the frozen inventory and bytes."""
@@ -169,6 +172,9 @@ class Task:
     tool_sequences: tuple[tuple[str, ...], ...] = ()
     #: Facts the tool results must show, in this order.
     intermediate_facts: tuple[Lookup, ...] = ()
+    #: One of the contract's six categories. The record takes it from here, not
+    #: from a constant, because the local bank holds tasks of the other five.
+    category: str = CATEGORY
 
 
 #: The two variants of the evidence-grounding category, frozen 2026-11-05.
@@ -279,8 +285,6 @@ def distractors(task: Task, *, root: Path = PROJECT) -> tuple[str, ...]:
 #: future decision and would be a second value here.
 ARM = "react-baseline"
 
-CATEGORY = "evidence-grounding"
-
 #: The only endpoint classification a trial may record. The URL itself is never
 #: passed to this module, so no record can carry one.
 LOOPBACK = "loopback"
@@ -368,6 +372,7 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
             "key_column",
             "key_value",
             "answer_column",
+            "category",
         )
     ):
         _invalid_trial_record()
@@ -583,6 +588,12 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
             digest.update(b"\5")
             facts = [astuple(fact) for fact in task.intermediate_facts]
             digest.update(json.dumps(facts).encode("ascii"))
+        # Marked only when it is not the default, so the digest of a frozen
+        # evidence-grounding task is the one records already carry.
+        if task.category != CATEGORY:
+            digest.update(b"\6")
+            digest.update(task.category.encode("utf-8"))
+            digest.update(b"\0")
         digest.update(b"\1")
     for limit in (
         preflight.temperature,
@@ -631,7 +642,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "variant": canonical_task.variant,
         "repeat": repeat,
         "arm": ARM,
-        "category": CATEGORY,
+        "category": canonical_task.category,
         "commit": preflight.commit,
         "tree_clean": preflight.tree_clean,
         "fixture_sha256": fixture_hash,

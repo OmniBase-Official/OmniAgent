@@ -3310,3 +3310,72 @@ def test_the_protocol_hash_covers_which_facts_and_in_what_order() -> None:
     }
 
     assert len(hashes) == 4
+
+
+# --------------------------------------------------------------------------- #
+# the category belongs to the task
+#
+# Slice 4 puts tasks of five more categories in a local bank, so the record can
+# no longer take its category from a module constant.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_two_frozen_tasks_are_evidence_grounding() -> None:
+    assert [task.category for task in TASKS] == ["evidence-grounding"] * 2
+
+
+def test_a_record_carries_the_category_of_its_own_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), category="multi-turn"))
+    result, _ = _cohort(task, [_says(0)])
+
+    assert result.records[0]["category"] == "multi-turn"
+
+
+def test_the_protocol_hash_moves_when_the_category_moves() -> None:
+    task = _injected_task()
+    moved = replace(task, category="abstention")
+
+    assert protocol_sha256((moved,), _preflight()) != protocol_sha256((task,), _preflight())
+
+
+@pytest.mark.parametrize("category", [1, None, b"abstention"])
+def test_a_category_that_is_not_text_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, category: object
+) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), category=category))  # type: ignore[arg-type]
+    fake = FakeOpenAI(replies=[_says(0)])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+def test_a_task_with_another_category_than_the_frozen_one_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The canonical check compares the category too, so a bank task cannot be relabelled."""
+    task = replace(_injected_task(), category="abstention")
+    monkeypatch.setattr(cohort_module, "TASKS", (_injected_task(),))
+    fake = FakeOpenAI(replies=[_says(0)])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
