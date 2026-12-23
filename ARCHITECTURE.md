@@ -19,7 +19,7 @@ Where is what. The core modules are listed above; this covers the rest.
 | Looking for | Where it is |
 | --- | --- |
 | Dataset export, validation and provenance | `export_dataset.py`, `validate_dataset.py`, `dataset_provenance.py`, `dataset_limits.py`, `trajectory_utils.py` |
-| Model evaluation | `scripts/holdout_eval.py`, `scripts/session_eval.py`, `scripts/grounding_cohort.py`; shared parts in `scripts/eval_scoring.py` and `scripts/eval_workspace.py` |
+| Model evaluation | `scripts/holdout_eval.py`, `scripts/session_eval.py`, `scripts/grounding_cohort.py`; `scripts/eval_bank.py` loads and checks the local evaluation bank against its pinned hash (the bank is not published); shared parts in `scripts/eval_scoring.py` and `scripts/eval_workspace.py` |
 | The fixture the grounding evaluation reads (frozen) | `grounding-cohort/` |
 | Training | `scripts/build_notebook.py` generates `notebooks/train_omniagent_lora.ipynb`; also `scripts/smoke_train.py`, `scripts/run_dir.py`, `scripts/promote_model.py` |
 | Dataset collection and publishing | `scripts/collect_dataset.py` (the transcript collector is disabled), `scripts/publish_dataset.py`; format in [dataset bundles](docs/dataset-bundles.md) |
