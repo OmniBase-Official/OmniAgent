@@ -322,9 +322,10 @@ def _task_of(tasks: Tasks, task_id: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_pin_is_a_sha256_hex_digest() -> None:
+def test_the_pin_is_a_sha256_hex_digest_and_not_the_placeholder() -> None:
     assert len(eval_bank.FROZEN_BANK_SHA256) == 64
     int(eval_bank.FROZEN_BANK_SHA256, 16)
+    assert set(eval_bank.FROZEN_BANK_SHA256) != {"0"}
 
 
 def test_the_synthetic_bank_loads_and_passes_its_check(tmp_path: Path) -> None:

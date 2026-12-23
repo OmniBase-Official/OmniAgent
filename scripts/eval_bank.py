@@ -64,7 +64,7 @@ from tools import FIXED_TOOL_ALLOWLIST
 #: A bank that does not match is refused. Regenerating the bank changes it, which
 #: means this line changes, every record made against the old bank stops being
 #: comparable, and the owner re-approves the pin.
-FROZEN_BANK_SHA256 = "0" * 64
+FROZEN_BANK_SHA256 = "88b21330f0be619ec93fcdd24a29f5abe45db92a9ce671ac18912c3d28b107c4"
 
 #: The directory name of the local bank, beside the worktrees and below a hidden folder.
 BANK_DIR_PARTS = (".scratch", "aie-bank-sealed")
