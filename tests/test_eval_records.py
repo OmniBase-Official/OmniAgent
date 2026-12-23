@@ -45,6 +45,7 @@ from eval_records import (
     RunRecorder,
     check_records_root,
     is_plain_value,
+    main_checkout,
     read_run,
     scan_runs,
 )
@@ -170,6 +171,23 @@ def test_a_repository_without_its_own_dot_git_folder_is_refused(tmp_path: Path) 
 
     with pytest.raises(RootRefusedError, match="no main checkout"):
         check_records_root(records_root(repo), repository=repo)
+
+
+@pytest.mark.parametrize("variable", ["GIT_DIR", "GIT_COMMON_DIR"])
+def test_git_variables_from_the_environment_do_not_pick_another_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """A git hook exports ``GIT_DIR``; with it set, git ignores the folder it was asked about."""
+    repo = make_repo(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    assert run_git(other, "init", "-q").returncode == 0
+    monkeypatch.setenv(variable, str(other / ".git"))
+    if variable == "GIT_COMMON_DIR":
+        monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    assert main_checkout(repo) == repo
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
 
 
 def test_a_missing_git_is_a_refusal_not_a_pass(
