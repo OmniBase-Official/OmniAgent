@@ -30,7 +30,7 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = "fixture"
-    env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = "fixture@example.invalid"
+    env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = "noreply@anthropic.com"
     return subprocess.run(  # noqa: S603 - controlled argv, shell=False
         [GIT, "-C", str(repo), *args],
         capture_output=True,
