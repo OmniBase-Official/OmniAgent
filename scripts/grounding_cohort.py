@@ -42,6 +42,8 @@ from agent import (
     AgentError,
     ReActAgent,
     Step,
+    _is_config_precedence_request,
+    _is_model_cli_compound_request,
     validate_openai_client_endpoint,
 )
 from sandbox import get_workspace, set_workspace
@@ -357,6 +359,26 @@ def _opaque_identifier(value: str, key: bytes) -> str:
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _takes_config_route(task: Task) -> bool:
+    """Whether any turn's prompt is one the agent answers itself, without the model.
+
+    The agent sends a configuration-precedence question down a canned
+    ``inspect_config_precedence`` route, so such a trial measures the router and
+    not the model. The slice 4 pilot therefore does NOT measure
+    ``inspect_config_precedence``, and a prompt that takes the route is refused
+    before any request.
+
+    Still OPEN, and not fixed by this refusal: the record a routed trial would
+    get is a wrong ``step_exhausted`` (C-SE-22 Low 3). The refusal only keeps the
+    pilot from producing one; it does not correct how the harness records that
+    route.
+    """
+    return any(
+        _is_config_precedence_request(prompt) or _is_model_cli_compound_request(prompt)
+        for prompt in (task.prompt, *(turn.prompt for turn in task.follow_ups))
+    )
+
+
 def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
     if not _matches(_SAFE_COHORT_ID, cohort_id):
         _invalid_trial_record()
@@ -390,6 +412,8 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
         )
         or (task.follow_ups and not task.answerable)
     ):
+        _invalid_trial_record()
+    if _takes_config_route(task):
         _invalid_trial_record()
     if type(task.tool_sequences) is not tuple or any(
         type(sequence) is not tuple

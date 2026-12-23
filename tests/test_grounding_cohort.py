@@ -3121,7 +3121,13 @@ def test_a_token_cut_in_two_is_not_the_shorter_token(
 def test_facts_from_a_route_the_agent_answers_itself_still_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The second turn asks the model nothing, so there is no request to read."""
+    """The second turn asks the model nothing, so there is no request to read.
+
+    Slice 4 refuses a routed prompt before any request, so this turn is no longer
+    reachable through ``run_cohort``. The refusal is switched off here only to keep
+    the reading code that still handles an unasked turn under test.
+    """
+    monkeypatch.setattr(cohort_module, "_takes_config_route", lambda _task: False)
     _results(monkeypatch, _token(1), _token(2))
     task = _fact_task(follow_ups=1)
     route = replace(task.follow_ups[0], prompt="Explain the config.resolve() precedence")
@@ -3379,3 +3385,64 @@ def test_a_task_with_another_category_than_the_frozen_one_is_refused(
         )
 
     assert fake.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# the config-precedence route
+#
+# A prompt about configuration precedence is answered by the agent itself, with
+# a canned tool call and no model request. Such a trial measures the router, not
+# the model, so the harness refuses the prompt.
+# --------------------------------------------------------------------------- #
+
+_ROUTED_PROMPTS = [
+    "Which config layer has precedence over the others?",
+    "What does config.resolve() override first?",
+    "Which default model does the CLI override when a profile is set?",
+]
+
+
+@pytest.mark.parametrize("prompt", _ROUTED_PROMPTS)
+def test_the_refused_prompts_really_take_the_route(prompt: str) -> None:
+    """Without this the refusal tests below could pass on a prompt that never routed."""
+    assert agent_module._is_config_precedence_request(prompt) or (
+        agent_module._is_model_cli_compound_request(prompt)
+    )
+
+
+@pytest.mark.parametrize("prompt", _ROUTED_PROMPTS)
+@pytest.mark.parametrize("turn", [0, 1])
+def test_a_prompt_that_takes_the_config_route_is_refused_in_any_turn(
+    monkeypatch: pytest.MonkeyPatch, prompt: str, turn: int
+) -> None:
+    base = _injected_task(follow_ups=1)
+    task = replace(base, prompt=prompt) if turn == 0 else replace(
+        base, follow_ups=(replace(base.follow_ups[0], prompt=prompt),)
+    )
+    _freeze(monkeypatch, task)
+    fake = FakeOpenAI(replies=[_says(0)])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(),
+            client=fake.as_client(),
+            cohort_id="c1",
+            tasks=(task,),
+            repeats=1,
+            observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+def test_the_two_frozen_prompts_and_the_plain_follow_ups_do_not_take_the_route() -> None:
+    prompts = [task.prompt for task in TASKS] + [
+        turn.prompt for turn in _injected_task(follow_ups=3).follow_ups
+    ]
+
+    assert not any(
+        agent_module._is_config_precedence_request(prompt)
+        or agent_module._is_model_cli_compound_request(prompt)
+        for prompt in prompts
+    )
