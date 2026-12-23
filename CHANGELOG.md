@@ -8,6 +8,7 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 ## [0.1.0]
 
 ### Added
+- An installed `omniagent` command for the interactive CLI, one-shot questions, and direct tool mode.
 - A local-only ReAct agent that talks to a model on the user's machine, with structured logging and a pytest suite.
 - A typed tool layer: tool arguments are validated before a tool runs.
 - Read-only file tools behind a filesystem sandbox.
@@ -27,7 +28,7 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 - CI actions are pinned to full commit SHAs (checkout v7.0.1, setup-python v7.1.0) and the checkout no longer leaves its token in the work tree.
 - A `ReActAgent` runs one question at a time: a second `run()`, or `reset()` while a run is in progress, now raises `AgentBusyError`. Use one agent per concurrent caller.
 - The CI workflow now also runs for pushes and pull requests to the integration branch, `integration/canonical-20261122`.
-- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12. Real-model use has been tried only on Windows; macOS is not supported or tested.
+- Supported platforms are Windows and Linux; the CI test suite runs on both with Python 3.12, and Linux CI installs the wheel and source distribution in separate fresh virtual environments. Real-model use has been tried only on Windows; macOS is not supported or tested.
 - The default model endpoint is the loopback IP literal `127.0.0.1`, and the printed endpoint no longer appears in messages
   or logs.
 - `read_file` refuses a file it cannot return in full, and the too-long error ends with the exact next call.
@@ -46,6 +47,7 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 - The WakaTime workflow and the README "Coding time" statistics were removed from the public tree.
 
 ### Security
+- The optional training extra pins Transformers to the Dependabot-patched version `5.25.0`.
 - Hard-linked files can no longer be used to escape the workspace.
 - Per-guard tests pin each tool-allowlist guard, and a 31-form corpus pins the endpoint policy.
 - Provenance readers and dataset exports have read limits, and deeply nested configuration, question banks and run manifests

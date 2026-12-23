@@ -4,7 +4,15 @@ This page lists the implemented CLI and registered tools. API versioning and com
 
 ## CLI
 
-Run `python main.py` for the interactive REPL, `python main.py --ask <QUESTION>` for one question, or `python main.py --tool <NAME> --tool-input <INPUT>` for direct tool mode. Entry points: `main.py:main`, `main.py:parse_args`, `main.py:__main__`; usage examples: `README.md:Usage`.
+The installed CLI entry point is `omniagent`, defined by
+`pyproject.toml:[project.scripts]` as `main:main`. Use it for the interactive
+REPL, `omniagent --ask <QUESTION>` for one question, or
+`omniagent --tool <NAME> --tool-input <INPUT>` for direct tool mode. From a
+source checkout, `python main.py` remains equivalent. Entry points are
+`main.py:main`, `main.py:parse_args` and `main.py:__main__`. Usage examples are
+in `README.md:Usage`.
+
+This release defines a CLI interface. A stable Python import API is not yet promised.
 
 ## Registered tools
 

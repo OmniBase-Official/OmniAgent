@@ -14,6 +14,7 @@ from tools import FIXED_TOOL_ALLOWLIST, TOOLS
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 README_PATH = REPOSITORY_ROOT / "README.md"
+TASK_PATH = REPOSITORY_ROOT / "TASK.md"
 
 
 def _table_rows_between(markdown: str, start: str, end: str) -> list[str]:
@@ -84,6 +85,23 @@ def test_readme_documents_supported_platforms_and_ci() -> None:
     assert "CI runs the test suite on both" in setup
     assert "CI test suite runs on both" in limitations
     assert "macOS/Linux" not in markdown
+
+
+def test_readme_documents_the_installed_cli_command() -> None:
+    markdown = README_PATH.read_text(encoding="utf-8")
+
+    assert "pip install ." in markdown
+    assert "After installing OmniAgent, start the interactive CLI with `omniagent`." in markdown
+    assert '`omniagent --ask "What is 2 + 2?"`' in markdown
+    assert "`python main.py` remains available when running from a source" in markdown
+
+
+def test_task_distinguishes_windows_artifact_checks_from_linux_clean_installs() -> None:
+    markdown = TASK_PATH.read_text(encoding="utf-8")
+
+    assert "Windows artifact tests use `--no-deps` in a target directory" in markdown
+    assert "Linux CI installs both artifacts in separate fresh virtual environments" in markdown
+    assert "fresh Windows virtual environments" not in markdown
 
 
 def test_readme_powershell_tool_input_matches_json() -> None:

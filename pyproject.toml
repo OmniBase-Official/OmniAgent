@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,15 @@ version = "0.1.0"
 description = "A local-only ReAct agent running on Ollama, with no agent framework."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "openai>=1.40.0,<3.0.0",
     "pydantic>=2.7.0,<3.0.0",
 ]
+
+[project.scripts]
+omniagent = "main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -21,7 +25,7 @@ dev = [
     "ruff>=0.8",
 ]
 # Only needed to run scripts/smoke_train.py; the agent itself needs none of it.
-# Pinned to the versions the smoke test was proved against.
+# Pin the training stack; the Transformers security bump needs a separate smoke test.
 training = [
     # A plain `pip install torch` gives the CPU build. For a GPU, install it from
     # PyTorch's own index first, with an explicit local version, because pip
@@ -29,7 +33,7 @@ training = [
     # one for the other:
     #   pip install --force-reinstall "torch==2.14.1+cu126" --index-url https://download.pytorch.org/whl/cu126
     "torch>=2.10.0",
-    "transformers==5.17.0",
+    "transformers==5.25.0",
     "trl==1.13.0",
     "peft==0.21.0",
     "datasets==5.0.1",
