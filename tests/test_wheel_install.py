@@ -38,10 +38,10 @@ _PRIVATE_MEMBER_DIRECTORIES = {
     "tests",
 }
 # Directories the real source distribution may ship although the wheel must not.
-# setuptools adds `tests/` to an sdist by default, and nothing has decided that this is wrong,
-# so it is named here instead of left unseen. Remove `tests` from this set and
+# setuptools adds `tests/` to an sdist by default, and the owner decided on 2026-12-23 to keep
+# it there. Remove `tests` from this set and
 # test_real_sdist_ships_no_private_members_beyond_the_allowed_ones goes red; a MANIFEST.in
-# line `prune tests` keeps it green.
+# line `prune tests` would keep it green if that decision is ever reversed.
 _SDIST_ALLOWED_DIRECTORIES = frozenset({"tests"})
 
 
