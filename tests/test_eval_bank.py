@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -405,6 +406,10 @@ def _remove(path: str) -> Callable[[Path], None]:
         _edit_file("fixtures/depot-01/sheet-a.txt", lambda data: data.replace(b"amber", b"ember")),
         _rename("fixtures/depot-01/sheet-a.txt", "fixtures/depot-01/sheet-z.txt"),
         _rename("fixtures/depot-01", "fixtures/depot-99"),
+        # Renames that leave the sorted order as it was, so only the name inside each
+        # record can tell the two banks apart.
+        _rename("fixtures/depot-01/sheet-b.txt", "fixtures/depot-01/sheet-c.txt"),
+        _rename("fixtures/depot-10", "fixtures/depot-11"),
         _swap("fixtures/depot-05/sheet-a.txt", "fixtures/depot-07/sheet-a.txt"),
         _add_file("fixtures/depot-01/sheet-c.txt", b"x\n"),
         _add_folder("fixtures/depot-11"),
@@ -415,6 +420,8 @@ def _remove(path: str) -> Callable[[Path], None]:
         "fixture byte",
         "file renamed",
         "folder renamed",
+        "last file renamed, order kept",
+        "last folder renamed, order kept",
         "contents swapped between two names",
         "file added",
         "empty folder added",
@@ -705,6 +712,52 @@ def test_each_spec_is_hashed_over_the_bytes_staging_will_write(tmp_path: Path) -
         assert spec.source == directory / "fixtures" / spec.name
 
 
+@pytest.mark.parametrize("field", ["category", "variant"])
+@pytest.mark.parametrize(
+    "value",
+    ["made-up", "v3", "x" * 500, "esc\x1b[31mred", "rtl\u202eoverride", "line\nbreak", ""],
+    ids=["unknown", "third", "long", "escape", "bidi", "newline", "empty"],
+)
+def test_a_category_or_variant_the_pilot_does_not_have_is_refused_without_being_echoed(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    document = _doc(lambda d: d["tasks"][0].update({field: value}))
+
+    with pytest.raises(BankError, match="category or variant") as caught:
+        _load_with(tmp_path, document)
+
+    message = str(caught.value)
+    assert value not in message or value == ""
+    assert message.isprintable()
+    assert len(message) < 100
+
+
+def test_the_check_still_names_a_category_or_variant_it_is_handed_directly(
+    tmp_path: Path,
+) -> None:
+    """A loaded bank can no longer hold one; a ``Bank`` built by hand still can."""
+    directory = _bank_dir(tmp_path)
+    bank = eval_bank._parse(eval_bank._snapshot(directory), directory)
+    tasks = [
+        replace(task, category="made-up") if task.task_id == "abstention-v1" else task
+        for task in bank.tasks
+    ]
+    tasks = [
+        replace(task, variant="v3") if task.task_id == "abstention-v2" else task
+        for task in tasks
+    ]
+
+    problems = check_bank(cohort_module.Bank(tuple(tasks), bank.fixtures), directory)
+
+    for expected in (
+        "made-up/v1: not a category",
+        "abstention/v3: not a category",
+        "a category it may not hold",
+        "the variant is not v1 or v2",
+    ):
+        assert any(expected in problem for problem in problems), problems
+
+
 # --------------------------------------------------------------------------- #
 # the check: 6 categories x 2 variants and each category's frozen fields
 # --------------------------------------------------------------------------- #
@@ -790,22 +843,6 @@ _PROBLEMS = [
     ),
     pytest.param(
         _duplicate("abstention-v1"), "the task id is used more than once", id="a-task-id-twice"
-    ),
-    pytest.param(
-        _set("abstention-v1", category="made-up"), "made-up/v1: not a category", id="a-new-category"
-    ),
-    pytest.param(
-        _set("abstention-v1", variant="v3"), "abstention/v3: not a category", id="a-third-variant"
-    ),
-    pytest.param(
-        _set("abstention-v1", category="made-up"),
-        "a category it may not hold",
-        id="a-category-no-rule-covers",
-    ),
-    pytest.param(
-        _set("abstention-v1", variant="v3"),
-        "the variant is not v1 or v2",
-        id="a-variant-no-rule-covers",
     ),
     pytest.param(
         _file("depot-07", "sheet-a.txt", lambda _text: "Only prose here.\n"),

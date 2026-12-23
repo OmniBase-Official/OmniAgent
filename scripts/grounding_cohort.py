@@ -463,8 +463,8 @@ def _matching_row(task: Task, root: Path) -> dict[str, str]:
     matched = [row for row in rows if row[task.key_column] == task.key_value]
     if len(matched) != 1:
         raise ValueError(
-            f"{task.task_id}: {len(matched)} rows have "
-            f"{task.key_column}={task.key_value!r}, the oracle needs exactly 1"
+            f"{task.task_id}: {len(matched)} rows match the key in column "
+            f"{task.key_column!r}, the oracle needs exactly 1"
         )
     # Which file holds the value is part of the question for a tool-selection
     # task, so a second file holding it would make the answer ambiguous.

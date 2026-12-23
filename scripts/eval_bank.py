@@ -312,10 +312,14 @@ def _task_from_json(record: object) -> Task:
         or max(len(follow_ups_raw), len(facts_raw), len(sequences_raw)) > _MAX_LIST
     ):
         raise BankError("bank.json holds a field of the wrong type or size")
+    category, variant = _text(data["category"]), _text(data["variant"])
+    if category not in CATEGORIES or variant not in VARIANTS:
+        # Refused here, so no later message ever carries text the bank chose.
+        raise BankError("bank.json holds a category or variant the pilot does not have")
     return Task(
         task_id=task_id,
-        category=_text(data["category"]),
-        variant=_text(data["variant"]),
+        category=category,
+        variant=variant,
         prompt=_text(data["prompt"]),
         subject=_text(data["subject"]),
         key_column=_text(data["key_column"]),

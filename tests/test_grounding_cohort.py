@@ -4400,3 +4400,20 @@ def test_a_staged_bank_root_that_gains_a_sibling_between_requests_stops_the_coho
 
     assert result.stopped_on == "fixture_drift"
     assert len(fake.calls) == 1
+
+
+def test_an_unresolved_lookup_does_not_put_the_key_in_its_message(tmp_path: Path) -> None:
+    """A key can be a sealed bank value, and a message can reach a log."""
+    canary = "CANARY-KEY-7731"
+    twice = _ledger([("rec-1", "a-b-1", "active"), ("rec-1", "c-d-2", "held")])
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+
+    with pytest.raises(ValueError, match="0 rows match") as none_found:
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", canary), root=root)
+    (root / "case-1" / "sheet-a.txt").write_bytes(twice.encode("utf-8"))
+    with pytest.raises(ValueError, match="2 rows match") as many_found:
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root)
+
+    assert canary not in str(none_found.value)
+    assert "rec-1" not in str(many_found.value)
+    assert "record-id" in str(many_found.value)
