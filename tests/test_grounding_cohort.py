@@ -4045,6 +4045,18 @@ def test_a_result_clipped_and_nothing_else_marks_the_trial_trimmed(
 # --------------------------------------------------------------------------- #
 
 
+#: The hash a synthetic bank carries. ``run_cohort`` runs only a bank whose hash is the frozen
+#: one, so every test in this file treats this value as the frozen pin; the tests of that
+#: refusal put the real pin back.
+_SYNTHETIC_BANK_SHA256 = "c" * 64
+_REAL_BANK_SHA256 = cohort_module.FROZEN_BANK_SHA256
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_bank_is_the_frozen_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cohort_module, "FROZEN_BANK_SHA256", _SYNTHETIC_BANK_SHA256)
+
+
 def _spec_of(source: Path, name: str) -> cohort_module.FixtureSpec:
     """The spec of ``source/name``, hashed with the staged-copy recipe."""
     files = tuple(sorted(entry.name for entry in (source / name).iterdir()))
@@ -4083,7 +4095,7 @@ def _bank(tmp_path: Path, *names: str) -> tuple[cohort_module.Bank, Path]:
         (folder / "sheet-b.txt").write_bytes(_ledger(_ROWS_B).encode("utf-8"))
         specs.append(_spec_of(source, name))
         tasks.append(_bank_task(name, f"bank-{number}"))
-    return cohort_module.Bank(tuple(tasks), tuple(specs)), source
+    return cohort_module.Bank(tuple(tasks), tuple(specs), _SYNTHETIC_BANK_SHA256), source
 
 
 def _bank_cohort(
@@ -4145,7 +4157,7 @@ def test_two_bank_folders_give_each_record_its_own_fixture_hash(tmp_path: Path) 
     bank, _ = _bank(tmp_path, "case-1", "case-2")
     (bank.fixtures[1].source / "notes.txt").write_bytes(b"Only prose here.\n")
     other = _spec_of(tmp_path / "bank-source", "case-2")
-    bank = cohort_module.Bank(bank.tasks, (bank.fixtures[0], other))
+    bank = replace(bank, fixtures=(bank.fixtures[0], other))
 
     result, _ = _bank_cohort(bank, [_says_amber(), _says_amber()])
 
@@ -4207,7 +4219,7 @@ def test_a_bank_task_is_refused_when_no_bank_is_handed_over(tmp_path: Path) -> N
 
 def test_a_bank_task_whose_folder_the_bank_does_not_hold_is_refused(tmp_path: Path) -> None:
     bank, _ = _bank(tmp_path, "case-1")
-    no_folder = cohort_module.Bank(bank.tasks, ())
+    no_folder = replace(bank, fixtures=())
     fake = FakeOpenAI(replies=[_says_amber()])
 
     with pytest.raises(TrialRecordSchemaError):
@@ -4247,7 +4259,55 @@ def test_a_malformed_bank_is_refused_before_any_request(tmp_path: Path, change: 
         run_cohort(
             preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
             tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
-            observe_model=_fixed_model(), bank=cohort_module.Bank(bank.tasks, bad),
+            observe_model=_fixed_model(), bank=replace(bank, fixtures=bad),
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "d" * 64,
+        "",
+        "C" * 64,
+        "c" * 63,
+        "c" * 64 + "\n",
+        _REAL_BANK_SHA256,
+        cast("Any", None),
+        cast("Any", 7),
+    ],
+    ids=["other", "empty", "case", "short", "newline", "real-pin", "none", "int"],
+)
+def test_a_bank_whose_hash_is_not_the_frozen_pin_is_refused_before_any_request(
+    tmp_path: Path, digest: Any
+) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=replace(bank, bank_sha256=digest),
+        )
+
+    assert fake.calls == []
+
+
+def test_a_hand_built_bank_is_refused_while_the_real_pin_is_in_force(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pin every other test borrows is put back: a synthetic bank is not the frozen one."""
+    bank, _ = _bank(tmp_path, "case-1")
+    monkeypatch.setattr(cohort_module, "FROZEN_BANK_SHA256", _REAL_BANK_SHA256)
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=bank,
         )
 
     assert fake.calls == []
@@ -4350,7 +4410,7 @@ def test_a_bank_task_whose_lookup_does_not_resolve_stops_before_the_first_reques
 ) -> None:
     bank, _ = _bank(tmp_path, "case-1")
     broken = replace(bank.tasks[0], key_value="rec-99")
-    bank = cohort_module.Bank((broken,), bank.fixtures)
+    bank = replace(bank, tasks=(broken,))
 
     result, fake = _bank_cohort(bank, [_says_amber()])
 

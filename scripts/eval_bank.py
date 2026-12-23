@@ -7,7 +7,8 @@ not read its prompts, fixtures or answers.
 
 The bank is ``bank.json`` and one fixture folder per task, in a directory the
 sandbox refuses to read when a workspace is rooted at the project (a hidden
-folder). Its SHA-256 is pinned in this file: the pin is public, the content is not.
+folder). Its SHA-256 is pinned in ``grounding_cohort.FROZEN_BANK_SHA256``: the pin is public,
+the content is not.
 The hash covers ``bank.json``, every fixture file, and the folder and file names,
 so an edit, a renamed file or an added empty folder all change it, and a bank that
 does not match the pin is refused before a byte of it is parsed.
@@ -40,6 +41,7 @@ sys.path.insert(0, str(PROJECT / "scripts"))
 from grounding_cohort import (
     ABSTENTION_LITERAL,
     FIXTURE,
+    FROZEN_BANK_SHA256,
     NAME_COLUMN,
     TASKS,
     Bank,
@@ -60,11 +62,10 @@ from grounding_cohort import (
 
 from tools import FIXED_TOOL_ALLOWLIST
 
-#: SHA-256 over ``bank.json`` and every fixture file and name (see :func:`bank_sha256`).
-#: A bank that does not match is refused. Regenerating the bank changes it, which
-#: means this line changes, every record made against the old bank stops being
-#: comparable, and the owner re-approves the pin.
-FROZEN_BANK_SHA256 = "88b21330f0be619ec93fcdd24a29f5abe45db92a9ce671ac18912c3d28b107c4"
+# ``FROZEN_BANK_SHA256`` (imported above) is the SHA-256 over ``bank.json`` and every fixture
+# file and name (see :func:`bank_sha256`). It is defined in ``grounding_cohort``, which
+# enforces it in ``run_cohort``. Regenerating the bank changes it: change it there, every
+# record made against the old bank stops being comparable, and the owner re-approves it.
 
 #: The directory name of the local bank, beside the worktrees and below a hidden folder.
 BANK_DIR_PARTS = (".scratch", "aie-bank-sealed")
@@ -382,7 +383,7 @@ def _fixture_specs(snapshot: _Snapshot, directory: Path) -> tuple[FixtureSpec, .
     return tuple(specs)
 
 
-def _parse(snapshot: _Snapshot, directory: Path) -> Bank:
+def _parse(snapshot: _Snapshot, directory: Path, digest: str) -> Bank:
     try:
         document = json.loads(
             snapshot.files["bank.json"].decode("utf-8"),
@@ -400,6 +401,7 @@ def _parse(snapshot: _Snapshot, directory: Path) -> Bank:
     return Bank(
         tasks=tuple(_task_from_json(raw) for raw in tasks_raw),
         fixtures=_fixture_specs(snapshot, directory),
+        bank_sha256=digest,
     )
 
 
@@ -703,13 +705,19 @@ def load_bank(directory: Path | None = None, *, pin: str | None = None) -> Bank:
     The pin is compared first, over the bytes that are then parsed, so a bank that
     was edited is refused without being interpreted. ``BankError`` carries no
     value from the bank.
+
+    ``pin`` exists so a test can load a synthetic bank; leave it out. The returned
+    ``Bank`` carries the hash it was read as, and ``run_cohort`` runs only a bank
+    whose hash is the frozen one, so a bank loaded against any other pin loads but
+    cannot be run.
     """
     directory = default_bank_dir() if directory is None else directory
     wanted = FROZEN_BANK_SHA256 if pin is None else pin
     snapshot = _snapshot(directory)
-    if _snapshot_sha256(snapshot) != wanted:
+    digest = _snapshot_sha256(snapshot)
+    if digest != wanted:
         raise BankError("the bank does not match its pinned hash")
-    bank = _parse(snapshot, directory)
+    bank = _parse(snapshot, directory, digest)
     checkout = next((p for p in directory.parents if (p / ".git").is_dir()), None)
     problems = check_bank(bank, directory, checkout=checkout)
     if problems:

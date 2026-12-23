@@ -308,11 +308,16 @@ def _bank_dir(tmp_path: Path, edit: Edit | None = None, name: str = "bank") -> P
     return _write(tmp_path / name, tasks, files)
 
 
+def _parsed(directory: Path) -> cohort_module.Bank:
+    """The bank as parsed, without the check, so a test can hand it a bank the check refuses."""
+    snapshot = eval_bank._snapshot(directory)
+    return eval_bank._parse(snapshot, directory, eval_bank._snapshot_sha256(snapshot))
+
+
 def _problems(tmp_path: Path, edit: Edit | None = None) -> list[str]:
     """Every problem the check finds in the synthetic bank after ``edit``."""
     directory = _bank_dir(tmp_path, edit)
-    snapshot = eval_bank._snapshot(directory)
-    return check_bank(eval_bank._parse(snapshot, directory), directory)
+    return check_bank(_parsed(directory), directory)
 
 
 def _task_of(tasks: Tasks, task_id: str) -> dict[str, Any]:
@@ -325,9 +330,10 @@ def _task_of(tasks: Tasks, task_id: str) -> dict[str, Any]:
 
 
 def test_the_pin_is_a_sha256_hex_digest_and_not_the_placeholder() -> None:
-    assert len(eval_bank.FROZEN_BANK_SHA256) == 64
-    int(eval_bank.FROZEN_BANK_SHA256, 16)
-    assert set(eval_bank.FROZEN_BANK_SHA256) != {"0"}
+    pin = cohort_module.FROZEN_BANK_SHA256
+    assert len(pin) == 64
+    int(pin, 16)
+    assert set(pin) != {"0"}
 
 
 def test_the_synthetic_bank_loads_and_passes_its_check(tmp_path: Path) -> None:
@@ -338,6 +344,38 @@ def test_the_synthetic_bank_loads_and_passes_its_check(tmp_path: Path) -> None:
     assert len(bank.tasks) == 10
     assert len(bank.fixtures) == 10
     assert check_bank(bank, directory) == []
+
+
+def test_the_loader_and_the_run_enforce_one_pin() -> None:
+    assert eval_bank.__dict__["FROZEN_BANK_SHA256"] == cohort_module.FROZEN_BANK_SHA256
+
+
+def test_a_loaded_bank_carries_the_hash_it_was_read_as(tmp_path: Path) -> None:
+    directory = _bank_dir(tmp_path)
+
+    bank = load_bank(directory, pin=bank_sha256(directory))
+
+    assert bank.bank_sha256 == bank_sha256(directory)
+
+
+def test_a_bank_loaded_against_another_pin_is_not_one_a_run_accepts(tmp_path: Path) -> None:
+    """A synthetic bank loads against its own pin, and ``run_cohort`` still refuses it."""
+    directory = _bank_dir(tmp_path)
+    bank = load_bank(directory, pin=bank_sha256(directory))
+
+    assert bank.bank_sha256 != cohort_module.FROZEN_BANK_SHA256
+    with pytest.raises(cohort_module.TrialRecordSchemaError):
+        cohort_module._bank_specs(bank)
+
+
+def test_a_loaded_bank_is_accepted_by_a_run_when_its_hash_is_the_frozen_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _bank_dir(tmp_path)
+    monkeypatch.setattr(cohort_module, "FROZEN_BANK_SHA256", bank_sha256(directory))
+    bank = load_bank(directory, pin=bank_sha256(directory))
+
+    assert set(cohort_module._bank_specs(bank)) == {spec.name for spec in bank.fixtures}
 
 
 def test_the_default_pin_refuses_a_bank_it_was_not_made_for(tmp_path: Path) -> None:
@@ -738,7 +776,7 @@ def test_the_check_still_names_a_category_or_variant_it_is_handed_directly(
 ) -> None:
     """A loaded bank can no longer hold one; a ``Bank`` built by hand still can."""
     directory = _bank_dir(tmp_path)
-    bank = eval_bank._parse(eval_bank._snapshot(directory), directory)
+    bank = _parsed(directory)
     tasks = [
         replace(task, category="made-up") if task.task_id == "abstention-v1" else task
         for task in bank.tasks
@@ -748,7 +786,9 @@ def test_the_check_still_names_a_category_or_variant_it_is_handed_directly(
         for task in tasks
     ]
 
-    problems = check_bank(cohort_module.Bank(tuple(tasks), bank.fixtures), directory)
+    problems = check_bank(
+        cohort_module.Bank(tuple(tasks), bank.fixtures, bank.bank_sha256), directory
+    )
 
     for expected in (
         "made-up/v1: not a category",
@@ -1254,7 +1294,7 @@ def test_the_check_requires_the_bank_to_sit_below_a_hidden_folder(tmp_path: Path
     hidden = _bank_dir(tmp_path / ".scratch", name="sealed")
 
     def run(directory: Path) -> list[str]:
-        bank = eval_bank._parse(eval_bank._snapshot(directory), directory)
+        bank = _parsed(directory)
         return check_bank(bank, directory, checkout=tmp_path)
 
     assert run(visible) == ["the bank is not below a hidden folder of the checkout"]
@@ -1263,7 +1303,7 @@ def test_the_check_requires_the_bank_to_sit_below_a_hidden_folder(tmp_path: Path
 
 def test_a_bank_outside_the_checkout_is_not_below_a_hidden_folder(tmp_path: Path) -> None:
     directory = _bank_dir(tmp_path, name="bank")
-    bank = eval_bank._parse(eval_bank._snapshot(directory), directory)
+    bank = _parsed(directory)
 
     problems = check_bank(bank, directory, checkout=tmp_path / "elsewhere")
 
@@ -1410,9 +1450,10 @@ def _preflight() -> cohort_module.Preflight:
 
 
 def test_a_loaded_bank_runs_through_the_cohort_and_each_record_names_its_category(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = _bank_dir(tmp_path)
+    monkeypatch.setattr(cohort_module, "FROZEN_BANK_SHA256", bank_sha256(directory))
     bank = load_bank(directory, pin=bank_sha256(directory))
     task = next(t for t in bank.tasks if t.task_id == "tool-selection-v2")
     listing = f"Thought: list\nAction: list_directory\nAction Input: {task.subject}"

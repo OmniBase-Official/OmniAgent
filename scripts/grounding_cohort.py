@@ -64,6 +64,14 @@ FIXTURE = PROJECT / "grounding-cohort"
 # Frozen over UTF-8 paths and LF-normalised UTF-8 content, NUL delimited.
 FROZEN_FIXTURE_SHA256 = "f13f6e68db1393947652ebe5fad33ce800e46fdab38cc7ae570cffd4224cbb8a"
 
+#: SHA-256 of the local bank of the five other categories: ``bank.json``, every fixture
+#: byte, file names, folder names and empty folders (see ``eval_bank.bank_sha256``). It
+#: lives here, beside the fixture pin, because :func:`run_cohort` enforces it and
+#: ``eval_bank`` imports this module. The pin is public; the bank is not. A new bank is
+#: a new hash: change it here, with the owner's approval, and every earlier record stops
+#: being comparable.
+FROZEN_BANK_SHA256 = "88b21330f0be619ec93fcdd24a29f5abe45db92a9ce671ac18912c3d28b107c4"
+
 #: The category the two frozen tasks below belong to, and the default for a task.
 CATEGORY = "evidence-grounding"
 
@@ -135,12 +143,16 @@ class FixtureSpec:
 class Bank:
     """The tasks of a verified local bank and the folders they read.
 
-    Built by ``eval_bank.load_bank`` after the bank's pinned hash matched, and
-    handed to :func:`run_cohort`; nothing here reads the disk.
+    Built by ``eval_bank.load_bank`` after the bank's hash matched its pin, and
+    handed to :func:`run_cohort`; nothing here reads the disk. ``bank_sha256`` is the
+    hash the bank had when it was read, and :func:`run_cohort` runs only a bank whose
+    hash is :data:`FROZEN_BANK_SHA256`: a bank loaded against another pin, or built by
+    hand with another hash, is refused before the first request.
     """
 
     tasks: tuple[Task, ...]
     fixtures: tuple[FixtureSpec, ...]
+    bank_sha256: str
 
 
 @dataclass(frozen=True)
@@ -1465,6 +1477,7 @@ def _bank_specs(bank: Bank | None) -> dict[str, FixtureSpec]:
         type(bank) is not Bank
         or type(bank.tasks) is not tuple
         or type(bank.fixtures) is not tuple
+        or bank.bank_sha256 != FROZEN_BANK_SHA256
     ):
         _invalid_trial_record()
     specs: dict[str, FixtureSpec] = {}
@@ -1650,7 +1663,12 @@ def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one l
     and after every trial; a trial that ends with a changed or unconfirmed model
     gets no record. A swap undone again within one trial goes unseen.
 
-    ``bank`` is a verified local bank (see ``eval_bank.load_bank``). A task that is
+    ``bank`` is a verified local bank (see ``eval_bank.load_bank``) whose hash is
+    :data:`FROZEN_BANK_SHA256`; any other bank is refused before the first request.
+    That stops a bank loaded against another pin and a ``Bank`` built by hand with
+    another hash. It does not stop a caller who writes the public hash into a
+    hand-built ``Bank`` with other tasks or folders: nothing here re-reads the bank
+    folder, and a folder's staged-copy hash is its own, not the bank's. A task that is
     not one of the frozen ``TASKS`` must be one of its tasks, and reads the one
     folder the bank holds for it: each folder is staged in a temporary root of its
     own, so a trial's workspace holds that task's files and nothing else, and the
