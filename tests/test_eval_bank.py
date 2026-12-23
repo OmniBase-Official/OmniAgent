@@ -1250,6 +1250,17 @@ def test_the_default_bank_is_found_from_the_main_checkout_itself(
 def test_there_is_no_default_bank_outside_a_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """No ``.git`` directory is visible anywhere, wherever pytest put ``tmp_path``.
+
+    A temporary folder under a checkout (the owner's hook sets one below ``.scratch``)
+    would otherwise find that checkout's own ``.git`` above it.
+    """
+    real_is_dir = Path.is_dir
+
+    def no_git_directory(self: Path) -> bool:
+        return False if self.name == ".git" else real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", no_git_directory)
     monkeypatch.setattr(eval_bank, "PROJECT", tmp_path / "nowhere" / "here")
 
     with pytest.raises(BankError, match="no checkout"):
