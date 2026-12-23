@@ -4402,18 +4402,83 @@ def test_a_staged_bank_root_that_gains_a_sibling_between_requests_stops_the_coho
     assert len(fake.calls) == 1
 
 
-def test_an_unresolved_lookup_does_not_put_the_key_in_its_message(tmp_path: Path) -> None:
-    """A key can be a sealed bank value, and a message can reach a log."""
-    canary = "CANARY-KEY-7731"
-    twice = _ledger([("rec-1", "a-b-1", "active"), ("rec-1", "c-d-2", "held")])
-    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+_CANARIES = (
+    "CANARY-KEY",
+    "canary-col-k",
+    "canary-col-a",
+    "canary-folder",
+    "sheet-canary",
+    "sheet-other",
+)
 
-    with pytest.raises(ValueError, match="0 rows match") as none_found:
-        accepted_answer(_lookup_task("case-1/sheet-a.txt", canary), root=root)
-    (root / "case-1" / "sheet-a.txt").write_bytes(twice.encode("utf-8"))
-    with pytest.raises(ValueError, match="2 rows match") as many_found:
-        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root)
 
-    assert canary not in str(none_found.value)
-    assert "rec-1" not in str(many_found.value)
-    assert "record-id" in str(many_found.value)
+def _canary_ledger(*keys: str) -> str:
+    return _ledger([(key, f"value-{number}", "held") for number, key in enumerate(keys)])
+
+
+def _named_ledger(*keys: str) -> str:
+    header = "record-id  canary-col-k  canary-col-a"
+    rows = [f"rec-{number}  {key}  value-{number}" for number, key in enumerate(keys)]
+    return "\n".join(["Synthetic ledger.", "", header, *rows, "", "End of ledger."]) + "\n"
+
+
+def _canary_case(tmp_path: Path, name: str, **fields: Any) -> tuple[Task, Path]:
+    """A folder and a task whose every name and value is a canary, and the case's parts."""
+    ledgers = {
+        "none": {"sheet_canary__txt": _canary_ledger("rec-1")},
+        "twice": {"sheet_canary__txt": _canary_ledger("CANARY-KEY", "CANARY-KEY")},
+        "two-files": {
+            "sheet_canary__txt": _canary_ledger("CANARY-KEY"),
+            "sheet_other__txt": _canary_ledger("CANARY-KEY"),
+        },
+        # The key and the answer sit in columns of the bank's own choosing.
+        "none-named": {"sheet_canary__txt": _named_ledger("rec-1")},
+        "twice-named": {"sheet_canary__txt": _named_ledger("CANARY-KEY", "CANARY-KEY")},
+        "prose": {"sheet_canary__txt": "Only prose, no table.\n"},
+        "ragged": {
+            "sheet_canary__txt": _ledger([("CANARY-KEY", "a-b-1", "held")]).replace(
+                "CANARY-KEY  a-b-1  held", "CANARY-KEY  a-b-1"
+            )
+        },
+    }[name]
+    root = _case(tmp_path, "canary-folder", **ledgers)
+    task = _lookup_task("canary-folder/sheet-canary.txt", "CANARY-KEY", **fields)
+    return task, root
+
+
+@pytest.mark.parametrize(
+    ("name", "fields", "expected"),
+    [
+        ("none", {}, "0 rows match"),
+        ("twice", {}, "2 rows match"),
+        ("none-named", {"key_column": "canary-col-k", "answer": "canary-col-a"}, "0 rows match"),
+        ("twice-named", {"key_column": "canary-col-k", "answer": "canary-col-a"}, "2 rows match"),
+        ("two-files", {}, "more than one file"),
+        ("none", {"key_column": "canary-col-k"}, "required column is missing"),
+        ("none", {"answer": "canary-col-a"}, "required column is missing"),
+        ("prose", {}, "no header row"),
+        ("ragged", {}, "a row has"),
+    ],
+    ids=[
+        "no-row",
+        "two-rows",
+        "no-row-named-columns",
+        "two-rows-named-columns",
+        "second-file",
+        "missing-key-column",
+        "missing-answer-column",
+        "no-table",
+        "ragged-row",
+    ],
+)
+def test_no_message_of_the_oracle_carries_a_name_or_a_value_the_bank_chose(
+    tmp_path: Path, name: str, fields: dict[str, Any], expected: str
+) -> None:
+    """A key, a column, a file or a folder can be sealed bank text; a message can reach a log."""
+    task, root = _canary_case(tmp_path, name, **fields)
+
+    with pytest.raises(ValueError, match=expected) as caught:
+        accepted_answer(task, root=root)
+
+    message = str(caught.value)
+    assert [canary for canary in _CANARIES if canary in message] == []

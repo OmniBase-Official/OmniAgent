@@ -658,11 +658,13 @@ def _folder_problems(bank: Bank) -> list[str]:
         if _safe_dir(task) not in names
     ]
     problems += [
-        f"{name}: a folder is read by more than one task"
-        for name, count in sorted(used.items())
-        if name and count > 1
+        f"{task.task_id}: a folder is read by more than one task"
+        for task in bank.tasks
+        if _safe_dir(task) and used[_safe_dir(task)] > 1
     ]
-    problems += [f"{name}: a folder no task reads" for name in sorted(names - set(used))]
+    unread = len(names - set(used))
+    if unread:
+        problems.append(f"bank: a folder no task reads ({unread})")
     return problems
 
 

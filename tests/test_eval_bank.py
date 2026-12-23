@@ -1208,6 +1208,19 @@ def test_the_check_names_each_way_the_bank_departs_from_the_design(
     assert any(expected in problem for problem in problems), problems
 
 
+def test_the_check_does_not_name_a_folder_the_bank_chose(tmp_path: Path) -> None:
+    def edit(tasks: Tasks, files: Files) -> None:
+        files["zz-canary-folder"] = {"sheet-a.txt": "x\n"}
+        _task_of(tasks, "abstention-v2")["subject"] = "depot-07/sheet-a.txt"
+
+    problems = _problems(tmp_path, edit)
+
+    assert any("a folder is read by more than one task" in problem for problem in problems)
+    assert any("a folder no task reads" in problem for problem in problems)
+    assert "canary" not in "\n".join(problems)
+    assert "depot-0" not in "\n".join(problems)
+
+
 def test_the_check_says_nothing_about_the_values_in_the_bank(tmp_path: Path) -> None:
     canary = "CANARY-VALUE-7731"
 

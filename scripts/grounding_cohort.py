@@ -353,7 +353,7 @@ def _table(path: Path) -> list[dict[str, str]]:
         None,
     )
     if heading is None:
-        raise _NoTableError(f"{path.name}: no header row starting with 'record-id'")
+        raise _NoTableError("no header row starting with 'record-id'")
     header = lines[heading].split()
 
     rows: list[dict[str, str]] = []
@@ -362,9 +362,7 @@ def _table(path: Path) -> list[dict[str, str]]:
             break
         fields = line.split()
         if len(fields) != len(header):
-            raise ValueError(
-                f"{path.name}: a row has {len(fields)} fields, the header has {len(header)}"
-            )
+            raise ValueError(f"a row has {len(fields)} fields, the header has {len(header)}")
         rows.append(dict(zip(header, fields, strict=True)))
     return rows
 
@@ -459,12 +457,11 @@ def _matching_row(task: Task, root: Path) -> dict[str, str]:
     rows = _table(root / task.subject)
     for column in (task.key_column, task.answer_column):
         if rows and column not in rows[0]:
-            raise ValueError(f"{task.task_id}: no column {column!r} in {task.subject}")
+            raise ValueError(f"{task.task_id}: a required column is missing from the subject file")
     matched = [row for row in rows if row[task.key_column] == task.key_value]
     if len(matched) != 1:
         raise ValueError(
-            f"{task.task_id}: {len(matched)} rows match the key in column "
-            f"{task.key_column!r}, the oracle needs exactly 1"
+            f"{task.task_id}: {len(matched)} rows match the key, the oracle needs exactly 1"
         )
     # Which file holds the value is part of the question for a tool-selection
     # task, so a second file holding it would make the answer ambiguous.
