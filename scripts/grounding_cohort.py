@@ -21,6 +21,7 @@ import hmac
 import json
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import astuple, dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NoReturn
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -216,6 +217,19 @@ TASKS: tuple[Task, ...] = (
 )
 
 
+#: A reserved column name. A task keyed on it asks about the *names* of the files
+#: in its folder (which file fits a description) and not about a table's rows.
+NAME_COLUMN = "@name"
+
+
+#: A subject is a folder, or a folder and one file in it.
+_SUBJECT_PARTS = 2
+
+
+class _NoTableError(ValueError):
+    """A file holds no header row, so it is prose and not a ledger."""
+
+
 def _table(path: Path) -> list[dict[str, str]]:
     """Parse a ledger into rows keyed by column name.
 
@@ -231,7 +245,7 @@ def _table(path: Path) -> list[dict[str, str]]:
         None,
     )
     if heading is None:
-        raise ValueError(f"{path.name}: no header row starting with 'record-id'")
+        raise _NoTableError(f"{path.name}: no header row starting with 'record-id'")
     header = lines[heading].split()
 
     rows: list[dict[str, str]] = []
@@ -247,8 +261,93 @@ def _table(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+def _task_dir(subject: str) -> str:
+    """The one folder a subject names: ``folder`` or ``folder/file``, nothing deeper.
+
+    A subject comes from a task, never from the model, but it still must not name
+    anything outside the folder the harness staged for the task.
+    """
+    path = PurePosixPath(subject)
+    if (
+        path.as_posix() != subject
+        or path.is_absolute()
+        or not 1 <= len(path.parts) <= _SUBJECT_PARTS
+        or ".." in path.parts
+        or "\\" in subject
+        or ":" in subject
+    ):
+        raise ValueError("a task subject must name a file inside its own fixture folder")
+    return path.parts[0]
+
+
+def _check_flat_directory(folder: Path) -> None:
+    """Refuse links, reparse points and anything but regular files in a task folder.
+
+    The inventory is not checked here: it is frozen by the hash of the staged
+    copy. This is the same lstat rule ``eval_workspace.validate_fixture`` applies
+    to the evidence-grounding folder, for a folder whose inventory is not a
+    module constant.
+    """
+
+    def check(path: Path, directory: bool) -> None:
+        metadata = path.lstat()
+        reparse = getattr(metadata, "st_file_attributes", 0) & getattr(
+            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
+        )
+        if reparse or stat.S_ISLNK(metadata.st_mode):
+            raise ValueError("fixture links and reparse points are prohibited")
+        if not (stat.S_ISDIR(metadata.st_mode) if directory else stat.S_ISREG(metadata.st_mode)):
+            raise ValueError("unexpected fixture entry type")
+
+    check(folder, True)
+    for entry in folder.iterdir():
+        check(entry, False)
+
+
+def _task_folder(root: Path, subject: str) -> Path:
+    """The validated folder under ``root`` that ``subject`` lives in."""
+    name = _task_dir(subject)
+    folder = root / name
+    if name == FIXTURE.name:
+        validate_fixture(folder)
+    else:
+        _check_flat_directory(folder)
+    return folder
+
+
+def _ledgers(folder: Path) -> dict[str, list[dict[str, str]]]:
+    """Every file of ``folder`` that holds a table, by name. Prose files are skipped.
+
+    A file that has a header and a ragged row is not skipped: it raises, so a
+    typo cannot quietly take a ledger out of the uniqueness check.
+    """
+    tables: dict[str, list[dict[str, str]]] = {}
+    for entry in sorted(folder.iterdir(), key=lambda item: item.name):
+        try:
+            tables[entry.name] = _table(entry)
+        except _NoTableError:
+            continue
+    return tables
+
+
+def _holds(rows: list[dict[str, str]], key_column: str, answer_column: str) -> bool:
+    return bool(rows) and {key_column, answer_column} <= rows[0].keys()
+
+
+def _name_matches(task: Task, root: Path) -> list[str]:
+    """The stems of the files whose name holds the task's key as a whole token."""
+    if task.answer_column != NAME_COLUMN:
+        raise ValueError(f"{task.task_id}: a file-name lookup must also answer with file names")
+    folder = _task_folder(root, task.subject)
+    key = task.key_value.casefold()
+    return sorted(
+        entry.stem for entry in folder.iterdir() if _names_value(entry.stem.casefold(), key)
+    )
+
+
 def _matching_row(task: Task, root: Path) -> dict[str, str]:
-    validate_fixture(root / FIXTURE.name)
+    folder = _task_folder(root, task.subject)
+    subject_file = PurePosixPath(task.subject).name
     rows = _table(root / task.subject)
     for column in (task.key_column, task.answer_column):
         if rows and column not in rows[0]:
@@ -259,11 +358,25 @@ def _matching_row(task: Task, root: Path) -> dict[str, str]:
             f"{task.task_id}: {len(matched)} rows have "
             f"{task.key_column}={task.key_value!r}, the oracle needs exactly 1"
         )
+    # Which file holds the value is part of the question for a tool-selection
+    # task, so a second file holding it would make the answer ambiguous.
+    for name, other in _ledgers(folder).items():
+        if name != subject_file and _holds(other, task.key_column, task.answer_column) and any(
+            row[task.key_column] == task.key_value for row in other
+        ):
+            raise ValueError(f"{task.task_id}: more than one file holds the key")
     return matched[0]
 
 
 def accepted_answer(task: Task, *, root: Path = PROJECT) -> str:
     """The one value a grounded answer must report, read out of the fixture."""
+    if task.key_column == NAME_COLUMN:
+        found = _name_matches(task, root)
+        if len(found) != 1:
+            raise ValueError(
+                f"{task.task_id}: {len(found)} file names fit, the oracle needs exactly 1"
+            )
+        return found[0]
     return _matching_row(task, root)[task.answer_column]
 
 
@@ -273,14 +386,93 @@ def distractors(task: Task, *, root: Path = PROJECT) -> tuple[str, ...]:
     An answer naming one of these is not grounded, however much else it gets
     right. Without this the grading is a substring check, and a substring check
     graded a reversed comparison answer as correct for ten runs.
+
+    For the frozen evidence-grounding folder that means the other rows of the
+    subject file, as it did when the first records were graded. For a bank
+    folder it means every other value in that column in any ledger of the folder,
+    or every other file name for a file-name lookup, because which file holds
+    the answer is part of what the task asks.
     """
     accepted = accepted_answer(task, root=root)
-    validate_fixture(root / FIXTURE.name)
+    folder = _task_folder(root, task.subject)
+    if task.key_column == NAME_COLUMN:
+        return tuple(
+            entry.stem
+            for entry in sorted(folder.iterdir(), key=lambda item: item.name)
+            if entry.stem != accepted
+        )
+    if folder.name == FIXTURE.name:
+        return tuple(
+            row[task.answer_column]
+            for row in _table(root / task.subject)
+            if row[task.answer_column] != accepted
+        )
     return tuple(
         row[task.answer_column]
-        for row in _table(root / task.subject)
+        for rows in _ledgers(folder).values()
+        if rows and task.answer_column in rows[0]
+        for row in rows
         if row[task.answer_column] != accepted
     )
+
+
+def _prove_unanswerable(task: Task, root: Path) -> None:
+    """Prove the folder holds nothing that answers a task marked unanswerable.
+
+    Nothing may match: no row in any ledger with both the asked column and the
+    named key, and no file whose name fits. A task marked unanswerable that the
+    fixture does answer would score every abstention as valid by mistake.
+    """
+    folder = _task_folder(root, task.subject)
+    if not (root / task.subject).exists():
+        raise ValueError(f"{task.task_id}: the subject of an unanswerable task must exist")
+    if task.key_column == NAME_COLUMN:
+        answered = bool(_name_matches(task, root))
+    else:
+        answered = any(
+            _holds(rows, task.key_column, task.answer_column)
+            and any(row[task.key_column] == task.key_value for row in rows)
+            for rows in _ledgers(folder).values()
+        )
+    if answered:
+        raise ValueError(f"{task.task_id}: marked unanswerable, but the fixture answers it")
+
+
+def _refuse_cheap_fact(value: str, fact: Task, prompts: list[str], root: Path) -> None:
+    """Refuse an intermediate fact a line number, a size or an echoed path could satisfy.
+
+    A fact is looked for in the tool results, which also carry ``path:line:``
+    prefixes, byte sizes and the paths the model passed. A fact with no letter
+    is a number those can produce; a fact that is a word of a fixture path or of
+    a prompt is one the trial is handed without reading anything.
+    """
+    folded = value.casefold()
+    folder = _task_folder(root, fact.subject)
+    paths = [f"{folder.name}/{entry.name}" for entry in folder.iterdir()]
+    if not any(character.isalpha() for character in value) or any(
+        _names_value(text.casefold(), folded) for text in (*paths, *prompts)
+    ):
+        raise ValueError("an intermediate fact could be satisfied without reading the fixture")
+
+
+def _resolve_oracle(task: Task, root: Path) -> None:
+    """Resolve every lookup of ``task`` now, so a bad one is found before any request.
+
+    Raises ``ValueError`` for the first that does not resolve. The first turn, each
+    follow-up and each intermediate fact are all resolved here; until now a bad
+    follow-up was only found when the trial reached it.
+    """
+    turns = _turn_tasks(task)
+    for turn in turns:
+        if task.answerable:
+            accepted_answer(turn, root=root)
+            distractors(turn, root=root)
+        else:
+            _prove_unanswerable(turn, root)
+    prompts = [turn.prompt for turn in turns]
+    for fact in task.intermediate_facts:
+        step = replace(task, **vars(fact))
+        _refuse_cheap_fact(accepted_answer(step, root=root), step, prompts, root)
 
 
 #: One ReAct baseline arm first; a structured-tool-call arm is a separate
@@ -958,6 +1150,16 @@ def _facts_seen(task: Task, results: list[tuple[str, int]], *, root: Path) -> bo
     return True
 
 
+def _oracle_mismatch(tasks: tuple[Task, ...], root: Path) -> str | None:
+    """Why a task's lookups do not resolve against the staged fixture, or None if they all do."""
+    try:
+        for task in tasks:
+            _resolve_oracle(task, root)
+    except (ValueError, UnicodeError):
+        return "oracle_mismatch"
+    return None
+
+
 def _turn_tasks(task: Task) -> tuple[Task, ...]:
     """The task as each turn sees it: that turn's prompt and lookup."""
     return (task, *(replace(task, **vars(turn)) for turn in task.follow_ups))
@@ -1169,6 +1371,10 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
             content = (source / name).read_text(encoding="utf-8")
             (staged_fixture / name).write_bytes(content.encode("utf-8"))
         verify_staged_fixture(staged_root)
+        # Every lookup resolves now, before the first request, so a bank that
+        # cannot be graded stops the cohort here and not at the trial that
+        # reaches the bad lookup.
+        stopped_on = stopped_on or _oracle_mismatch(tasks, staged_root)
         set_workspace(fixture_only_workspace(staged_root, staged_fixture))
         for task in tasks:
             for repeat in range(1, repeats + 1):

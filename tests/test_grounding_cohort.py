@@ -2009,7 +2009,16 @@ def test_a_cohort_records_abstention_without_changing_when_it_stops(
 ) -> None:
     task = TASKS[0]
     if not answerable:
-        task = replace(_synthetic_task(("read_file",)), answerable=False)
+        # Unanswerable because the ledger has no such record, which the harness
+        # now proves before the first request, so the subject must exist.
+        task = replace(
+            _synthetic_task(("read_file",)),
+            answerable=False,
+            subject="grounding-cohort/ledger-alpha.txt",
+            key_column="record-id",
+            key_value="asset-0000",
+            answer_column="custodian-token",
+        )
         monkeypatch.setattr(cohort_module, "TASKS", (task,))
     fake = FakeOpenAI(replies=[_answer_step(answer)])
 
@@ -3446,3 +3455,436 @@ def test_the_two_frozen_prompts_and_the_plain_follow_ups_do_not_take_the_route()
         or agent_module._is_model_cli_compound_request(prompt)
         for prompt in prompts
     )
+
+
+# --------------------------------------------------------------------------- #
+# the oracle resolves before the first request
+#
+# Synthetic folders for the bank are built in ``tmp_path``; none of these tests
+# opens the real bank.
+# --------------------------------------------------------------------------- #
+
+_HEADER = "record-id  carrier-code  phase"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _ledger(rows: list[tuple[str, str, str]], *, prose: str = "Synthetic ledger.") -> str:
+    lines = [prose, "", _HEADER, *("  ".join(row) for row in rows), "", "Closing prose."]
+    return "\n".join(lines) + "\n"
+
+
+def _case(tmp_path: Path, name: str = "case-1", /, **files: str) -> Path:
+    """A flat task folder under ``tmp_path`` and the workspace root that holds it."""
+    folder = tmp_path / name
+    folder.mkdir()
+    for file_name, text in files.items():
+        # ``sheet_a__txt`` is the file ``sheet-a.txt``.
+        (folder / file_name.replace("__", ".").replace("_", "-")).write_text(
+            text, encoding="utf-8"
+        )
+    return tmp_path
+
+
+def _lookup_task(subject: str, key: str, answer: str = "carrier-code", **fields: object) -> Task:
+    values: dict[str, object] = {
+        "task_id": "synthetic-oracle",
+        "variant": "synthetic",
+        "prompt": "Question 0",
+        "subject": subject,
+        "key_column": "record-id",
+        "key_value": key,
+        "answer_column": answer,
+        "allowlist": ("read_file",),
+    }
+    values.update(fields)
+    return Task(**values)  # type: ignore[arg-type]
+
+
+_ROWS_A = [("rec-1", "amber-fox-11", "active"), ("rec-2", "cobalt-owl-22", "held")]
+_ROWS_B = [("rec-3", "indigo-elk-33", "active"), ("rec-4", "russet-yak-44", "held")]
+
+
+def test_an_unresolvable_first_lookup_stops_the_cohort_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), key_value="asset-0000"))
+
+    result, fake = _cohort(task, [_says(0)])
+
+    assert (result.stopped_on, result.started, result.records) == ("oracle_mismatch", 0, ())
+    assert fake.calls == []
+
+
+def test_an_unresolvable_follow_up_stops_the_cohort_before_the_first_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _injected_task(follow_ups=1)
+    bad = replace(base.follow_ups[0], key_value="asset-0000")
+    task = _freeze(monkeypatch, replace(base, follow_ups=(bad,)))
+
+    result, fake = _cohort(task, [_says(0), _says(1)])
+
+    assert (result.stopped_on, result.started) == ("oracle_mismatch", 0)
+    assert fake.calls == []
+
+
+def test_an_unresolvable_intermediate_fact_stops_the_cohort_before_the_first_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad = Lookup(**{**_token_lookup(1), "key_value": "asset-0000"})
+    task = _freeze(monkeypatch, replace(_injected_task(), intermediate_facts=(bad,)))
+
+    result, fake = _cohort(task, [_says(0)])
+
+    assert (result.stopped_on, result.started) == ("oracle_mismatch", 0)
+    assert fake.calls == []
+
+
+def test_an_unanswerable_task_whose_answer_exists_stops_before_the_first_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, replace(_injected_task(), answerable=False))
+
+    result, fake = _cohort(task, ["Final Answer: UNANSWERABLE"])
+
+    assert (result.stopped_on, result.started) == ("oracle_mismatch", 0)
+    assert fake.calls == []
+
+
+def test_an_unanswerable_task_with_nothing_to_find_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(
+        monkeypatch, replace(_injected_task(), answerable=False, key_value="asset-0000")
+    )
+
+    result, _ = _cohort(task, ["Thought: no\nFinal Answer: UNANSWERABLE"])
+
+    assert result.stopped_on is None
+    assert result.records[0]["primary_outcome"] == "valid_abstention"
+
+
+def test_a_resolvable_task_is_not_stopped_by_the_early_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_says(0), _says(1)])
+
+    assert result.stopped_on is None
+
+
+def test_a_staged_fixture_that_cannot_be_read_is_drift_not_an_oracle_mismatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The two stop reasons say different things, so an unreadable fixture keeps its own."""
+    _copy_fixture(tmp_path)
+    (tmp_path / FIXTURE.name / "ledger-alpha.txt").unlink()
+    task = _freeze(monkeypatch, _injected_task())
+    fake = FakeOpenAI(replies=[_says(0)])
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=1,
+        root=tmp_path,
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+    )
+
+    assert result.stopped_on == "fixture_drift"
+    assert fake.calls == []
+
+
+# ---- folder-wide uniqueness, absence, names ---- #
+
+
+def test_a_key_that_two_files_of_the_folder_both_hold_is_ambiguous(tmp_path: Path) -> None:
+    both = _ledger([("rec-1", "amber-fox-11", "active")])
+    root = _case(tmp_path, sheet_a__txt=both, sheet_b__txt=both)
+
+    with pytest.raises(ValueError, match="more than one file"):
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root)
+
+
+def test_a_key_that_only_one_file_holds_resolves(tmp_path: Path) -> None:
+    root = _case(
+        tmp_path, sheet_a__txt=_ledger(_ROWS_A), sheet_b__txt=_ledger(_ROWS_B)
+    )
+
+    task = _lookup_task("case-1/sheet-b.txt", "rec-3")
+
+    assert accepted_answer(task, root=root) == "indigo-elk-33"
+
+
+def test_a_file_without_a_table_does_not_make_the_folder_unreadable(tmp_path: Path) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A), notes__txt="Only prose here.\n")
+
+    task = _lookup_task("case-1/sheet-a.txt", "rec-2")
+
+    assert accepted_answer(task, root=root) == "cobalt-owl-22"
+
+
+def test_a_table_with_a_ragged_row_is_not_skipped_like_a_missing_table(tmp_path: Path) -> None:
+    ragged = _ledger(_ROWS_B).replace("rec-4  russet-yak-44  held", "rec-4  russet-yak-44")
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A), sheet_b__txt=ragged)
+
+    with pytest.raises(ValueError, match="fields"):
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-2"), root=root)
+
+
+def test_the_distractors_of_a_bank_folder_come_from_every_ledger_in_it(tmp_path: Path) -> None:
+    root = _case(
+        tmp_path, sheet_a__txt=_ledger(_ROWS_A), sheet_b__txt=_ledger(_ROWS_B)
+    )
+
+    found = set(distractors(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root))
+
+    assert found == {"cobalt-owl-22", "indigo-elk-33", "russet-yak-44"}
+
+
+def test_the_distractors_of_the_frozen_folder_stay_within_the_subject_file() -> None:
+    """Earlier records were graded this way, so they stay comparable."""
+    task = TASKS[0]
+    in_beta = {row["custodian-token"] for row in cohort_module._table(FIXTURE / "ledger-beta.txt")}
+
+    assert not in_beta & set(distractors(task))
+
+
+def test_the_frozen_tasks_are_unique_across_their_whole_folder() -> None:
+    for task in TASKS:
+        cohort_module._resolve_oracle(task, PROJECT_ROOT)
+
+
+def test_the_name_oracle_picks_the_one_file_whose_name_holds_the_key(tmp_path: Path) -> None:
+    root = _case(
+        tmp_path, "depot-1",
+        export_amber__txt="x\n", export_cobalt__txt="y\n", export_indigo__txt="z\n",
+    )
+    task = _lookup_task(
+        "depot-1", "cobalt", key_column=cohort_module.NAME_COLUMN,
+        answer=cohort_module.NAME_COLUMN,
+    )
+
+    assert accepted_answer(task, root=root) == "export-cobalt"
+    assert set(distractors(task, root=root)) == {"export-amber", "export-indigo"}
+
+
+# "cob" would be found by a substring search, and in exactly one name.
+@pytest.mark.parametrize("key", ["silver", "cob"], ids=["none", "inside-a-longer-token"])
+def test_the_name_oracle_refuses_no_match_and_a_partial_token(tmp_path: Path, key: str) -> None:
+    root = _case(tmp_path, "depot-1", export_amber__txt="x\n", export_cobalt__txt="y\n")
+    task = _lookup_task(
+        "depot-1", key, key_column=cohort_module.NAME_COLUMN, answer=cohort_module.NAME_COLUMN
+    )
+
+    with pytest.raises(ValueError, match="file names"):
+        accepted_answer(task, root=root)
+
+
+def test_the_name_oracle_refuses_two_files_that_both_fit(tmp_path: Path) -> None:
+    root = _case(tmp_path, "depot-1", export_cobalt__txt="x\n", report_cobalt__txt="y\n")
+    task = _lookup_task(
+        "depot-1", "cobalt", key_column=cohort_module.NAME_COLUMN, answer=cohort_module.NAME_COLUMN
+    )
+
+    with pytest.raises(ValueError, match="file names"):
+        accepted_answer(task, root=root)
+
+
+def test_a_task_that_cannot_be_answered_must_have_no_row_anywhere_in_the_folder(
+    tmp_path: Path,
+) -> None:
+    root = _case(
+        tmp_path, sheet_a__txt=_ledger(_ROWS_A), sheet_b__txt=_ledger(_ROWS_B)
+    )
+    held = _lookup_task("case-1/sheet-a.txt", "rec-3", answerable=False)
+    absent = _lookup_task("case-1/sheet-a.txt", "rec-9", answerable=False)
+
+    cohort_module._resolve_oracle(absent, root)
+    with pytest.raises(ValueError, match="unanswerable"):
+        cohort_module._resolve_oracle(held, root)
+
+
+def test_the_subject_of_an_unanswerable_task_must_exist(tmp_path: Path) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+    task = _lookup_task("case-1/sheet-z.txt", "rec-9", answerable=False)
+
+    with pytest.raises(ValueError, match="must exist"):
+        cohort_module._resolve_oracle(task, root)
+
+
+def test_a_task_whose_asked_column_is_missing_has_no_row_to_find(tmp_path: Path) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+    task = _lookup_task("case-1/sheet-a.txt", "rec-1", "auditor-name", answerable=False)
+
+    cohort_module._resolve_oracle(task, root)
+
+
+# ---- intermediate facts a line number, a size or a path could satisfy ---- #
+
+
+def _fact_over(tmp_path: Path, rows: list[tuple[str, str, str]], **task_fields: Any) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(rows))
+    task = _lookup_task(
+        "case-1/sheet-a.txt",
+        "rec-1",
+        intermediate_facts=(
+            Lookup(
+                subject="case-1/sheet-a.txt",
+                key_column="record-id",
+                key_value="rec-2",
+                answer_column="carrier-code",
+            ),
+        ),
+        **task_fields,
+    )
+    cohort_module._resolve_oracle(task, root)
+
+
+def test_an_intermediate_fact_made_of_letters_that_the_files_hold_is_accepted(
+    tmp_path: Path,
+) -> None:
+    _fact_over(tmp_path, _ROWS_A)
+
+
+@pytest.mark.parametrize("value", ["12", "3.5", "-", "007"], ids=repr)
+def test_an_intermediate_fact_with_no_letter_is_refused(tmp_path: Path, value: str) -> None:
+    rows = [_ROWS_A[0], ("rec-2", value, "held")]
+
+    with pytest.raises(ValueError, match="could be satisfied"):
+        _fact_over(tmp_path, rows)
+
+
+def test_an_intermediate_fact_that_is_a_word_of_a_fixture_path_is_refused(tmp_path: Path) -> None:
+    rows = [_ROWS_A[0], ("rec-2", "sheet", "held")]
+
+    with pytest.raises(ValueError, match="could be satisfied"):
+        _fact_over(tmp_path, rows)
+
+
+def test_an_intermediate_fact_that_is_a_word_of_another_file_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A search over the folder prints every matching file's path, not only the subject's."""
+    root = _case(
+        tmp_path,
+        sheet_a__txt=_ledger([_ROWS_A[0], ("rec-2", "dispatch", "held")]),
+        dispatch_notes__txt="Prose.\n",
+    )
+    task = _lookup_task(
+        "case-1/sheet-a.txt",
+        "rec-1",
+        intermediate_facts=(
+            Lookup("case-1/sheet-a.txt", "record-id", "rec-2", "carrier-code"),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="could be satisfied"):
+        cohort_module._resolve_oracle(task, root)
+
+
+def test_an_intermediate_fact_that_is_a_word_of_the_folder_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    root = _case(tmp_path, "depot", sheet_a__txt=_ledger([_ROWS_A[0], ("rec-2", "depot", "held")]))
+    task = _lookup_task(
+        "depot/sheet-a.txt",
+        "rec-1",
+        intermediate_facts=(
+            Lookup("depot/sheet-a.txt", "record-id", "rec-2", "carrier-code"),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="could be satisfied"):
+        cohort_module._resolve_oracle(task, root)
+
+
+@pytest.mark.parametrize("where", ["prompt", "follow-up"])
+def test_an_intermediate_fact_the_prompt_already_says_is_refused(
+    tmp_path: Path, where: str
+) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+    fact = Lookup("case-1/sheet-a.txt", "record-id", "rec-2", "carrier-code")
+    echoed = "Which record holds cobalt-owl-22?"
+    task = _lookup_task("case-1/sheet-a.txt", "rec-1", intermediate_facts=(fact,))
+    if where == "prompt":
+        task = replace(task, prompt=echoed)
+    else:
+        turn = Turn(echoed, "case-1/sheet-a.txt", "record-id", "rec-1", "carrier-code")
+        task = replace(task, follow_ups=(turn,))
+
+    with pytest.raises(ValueError, match="could be satisfied"):
+        cohort_module._resolve_oracle(task, root)
+
+
+def test_the_refusal_of_a_fact_says_nothing_about_the_fact(tmp_path: Path) -> None:
+    rows = [_ROWS_A[0], ("rec-2", "sheet", "held")]
+
+    with pytest.raises(ValueError, match="could be satisfied") as caught:
+        _fact_over(tmp_path, rows)
+
+    assert "sheet" not in str(caught.value)
+    assert "rec-2" not in str(caught.value)
+
+
+# ---- the folder a task names ---- #
+
+
+# Each subject is caught by exactly one clause of ``_task_dir``, so removing that
+# clause alone turns its row red.
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "",
+        ".",
+        "case-1/",
+        "./ledger.txt",
+        "/ledger.txt",
+        "../ledger.txt",
+        "a/b/c.txt",
+        "case-1\\ledger.txt",
+        "C:/ledger.txt",
+    ],
+)
+def test_a_subject_that_escapes_or_names_no_folder_is_refused(subject: str) -> None:
+    with pytest.raises(ValueError, match="subject"):
+        cohort_module._task_dir(subject)
+
+
+def test_a_folder_with_a_subfolder_is_refused(tmp_path: Path) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+    (root / "case-1" / "inner").mkdir()
+
+    with pytest.raises(ValueError, match="entry type"):
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root)
+
+
+def test_a_folder_holding_a_symlink_is_refused(tmp_path: Path) -> None:
+    root = _case(tmp_path, sheet_a__txt=_ledger(_ROWS_A))
+    try:
+        (root / "case-1" / "sheet-b.txt").symlink_to(root / "case-1" / "sheet-a.txt")
+    except OSError:
+        pytest.skip("this account may not create symlinks")
+
+    with pytest.raises(ValueError, match="links"):
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=root)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junctions require Windows")
+def test_a_folder_that_is_a_junction_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "sheet-a.txt").write_text(_ledger(_ROWS_A), encoding="utf-8")
+    done = subprocess.run(  # noqa: S603
+        ["cmd", "/c", "mklink", "/J", str(tmp_path / "case-1"), str(real)],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        pytest.skip("could not create a junction")
+
+    with pytest.raises(ValueError, match="links"):
+        accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=tmp_path)
