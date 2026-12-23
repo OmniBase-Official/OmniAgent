@@ -66,7 +66,9 @@ def records_root(repo: Path) -> Path:
 
 def make_junction(link: Path, target: Path) -> None:
     """A Windows directory junction, or skip when the host cannot make one."""
-    if sys.platform != "win32":
+    # os.name, not sys.platform: mypy treats a sys.platform test as a fixed fact for the platform
+    # it checks, and pytest.skip never returns, so on Linux it called the rest of this unreachable.
+    if os.name != "nt":
         pytest.skip("Windows junctions require Windows")
     done = subprocess.run(  # noqa: S603 - fixed argv
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],  # noqa: S607
