@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import astuple, dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -49,7 +49,7 @@ from agent import (
     _is_model_cli_compound_request,
     validate_openai_client_endpoint,
 )
-from sandbox import get_workspace, set_workspace
+from sandbox import Workspace, get_workspace, set_workspace
 from tools import FIXED_TOOL_ALLOWLIST
 
 if TYPE_CHECKING:
@@ -112,6 +112,112 @@ def fixture_sha256(directory: Path = FIXTURE) -> str:
         digest.update(path.read_text(encoding="utf-8").encode("utf-8"))
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class FixtureSpec:
+    """One task folder: its name in the workspace, its frozen inventory and its hash.
+
+    ``sha256`` is the recipe of :func:`staged_fixture_sha256`: file names and the
+    exact bytes of the staged copy, sorted by name, NUL delimited. ``source`` is
+    where the verified bytes are read from, and is never opened by the model's
+    tools: a staged copy is.
+    """
+
+    name: str
+    files: tuple[str, ...]
+    sha256: str
+    source: Path
+
+
+@dataclass(frozen=True)
+class Bank:
+    """The tasks of a verified local bank and the folders they read.
+
+    Built by ``eval_bank.load_bank`` after the bank's pinned hash matched, and
+    handed to :func:`run_cohort`; nothing here reads the disk.
+    """
+
+    tasks: tuple[Task, ...]
+    fixtures: tuple[FixtureSpec, ...]
+
+
+@dataclass(frozen=True)
+class _Staged:
+    spec: FixtureSpec
+    #: A temporary folder outside the repository holding only ``spec.name``.
+    root: Path
+
+
+def _frozen_spec(root: Path) -> FixtureSpec:
+    return FixtureSpec(
+        name=FIXTURE.name,
+        files=tuple(sorted(FIXTURE_FILES)),
+        sha256=FROZEN_FIXTURE_SHA256,
+        source=root / FIXTURE.name,
+    )
+
+
+def _check_inventory(folder: Path, names: tuple[str, ...]) -> None:
+    """Refuse a folder that is not exactly the frozen flat inventory."""
+    _check_flat_directory(folder)
+    if {entry.name for entry in folder.iterdir()} != set(names):
+        raise ValueError("unexpected fixture inventory")
+
+
+def _staged_bank_sha256(root: Path, spec: FixtureSpec) -> str:
+    """Hash the staged bytes and names of a bank folder, refusing anything unexpected."""
+    folder = root / spec.name
+    try:
+        if {child.name for child in root.iterdir()} != {spec.name}:
+            raise ValueError("unexpected staging inventory")  # noqa: TRY301
+        _check_inventory(folder, spec.files)
+        digest = hashlib.sha256()
+        for name in sorted(spec.files):
+            digest.update(name.encode("utf-8") + b"\0")
+            digest.update((folder / name).read_bytes() + b"\0")
+        return digest.hexdigest()
+    except (OSError, ValueError) as exc:
+        raise FixtureDriftError("fixture unreadable or invalid") from exc
+
+
+def _verify_staged(root: Path, spec: FixtureSpec | None) -> None:
+    """Re-hash a staged copy against its frozen hash; any difference is drift."""
+    if spec is None or spec.name == FIXTURE.name:
+        verify_staged_fixture(root)
+    elif _staged_bank_sha256(root, spec) != spec.sha256:
+        raise FixtureDriftError("fixture drift")
+
+
+def _copy_fixture(spec: FixtureSpec, root: Path) -> None:
+    """Stage ``spec`` under ``root``, normalising line endings to the bytes that are hashed."""
+    if spec.name == FIXTURE.name:
+        validate_fixture(spec.source)
+    else:
+        _check_inventory(spec.source, spec.files)
+    target = root / spec.name
+    target.mkdir()
+    for name in sorted(spec.files):
+        content = (spec.source / name).read_text(encoding="utf-8")
+        (target / name).write_bytes(content.encode("utf-8"))
+
+
+def _stage_fixtures(stack: ExitStack, specs: list[FixtureSpec]) -> dict[str, _Staged]:
+    """Stage and verify each folder in a temporary root of its own."""
+    staged: dict[str, _Staged] = {}
+    for spec in specs:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="omniagent-eval-")))
+        _copy_fixture(spec, root)
+        _verify_staged(root, spec)
+        staged[spec.name] = _Staged(spec, root)
+    return staged
+
+
+def _open_workspace(entry: _Staged) -> Workspace:
+    """The workspace for one task folder: the staged root, holding that folder only."""
+    if entry.spec.name == FIXTURE.name:
+        return fixture_only_workspace(entry.root, entry.root / entry.spec.name)
+    return Workspace.at(entry.root)
 
 
 @dataclass(frozen=True)
@@ -573,7 +679,9 @@ def _takes_config_route(task: Task) -> bool:
     )
 
 
-def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
+def _validate_trial_identity(
+    cohort_id: str, task: Task, repeat: int, known: tuple[Task, ...] = ()
+) -> Task:
     if not _matches(_SAFE_COHORT_ID, cohort_id):
         _invalid_trial_record()
     if type(task) is not Task:
@@ -620,7 +728,9 @@ def _validate_trial_identity(cohort_id: str, task: Task, repeat: int) -> Task:
         for fact in task.intermediate_facts
     ):
         _invalid_trial_record()
-    canonical_task = next((item for item in TASKS if item.task_id == task.task_id), None)
+    canonical_task = next(
+        (item for item in (*TASKS, *known) if item.task_id == task.task_id), None
+    )
     if canonical_task is None or task != canonical_task:
         _invalid_trial_record()
     if type(repeat) is not int or not 1 <= repeat <= _MAX_REPEATS:
@@ -839,6 +949,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
     protocol_hash: str,
     observed: Observed,
     endpoint: str = LOOPBACK,
+    bank: Bank | None = None,
 ) -> dict[str, object]:
     """Build one trial's record without exposing caller-controlled identifiers.
 
@@ -848,7 +959,9 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
     none of those is even a parameter, so none can arrive by accident.
     """
     record_key = _ACTIVE_RECORD_KEY.get() or secrets.token_bytes(32)
-    canonical_task = _validate_trial_identity(cohort_id, task, repeat)
+    canonical_task = _validate_trial_identity(
+        cohort_id, task, repeat, bank.tasks if type(bank) is Bank else ()
+    )
     _validate_preflight_record(preflight, fixture_hash, protocol_hash)
     if type(endpoint) is not str or endpoint != LOOPBACK:
         raise TrialRecordSchemaError("endpoint must be the enforced loopback classification")
@@ -1158,11 +1271,11 @@ def _facts_seen(task: Task, results: list[tuple[str, int]], *, root: Path) -> bo
     return True
 
 
-def _oracle_mismatch(tasks: tuple[Task, ...], root: Path) -> str | None:
-    """Why a task's lookups do not resolve against the staged fixture, or None if they all do."""
+def _oracle_mismatch(tasks: tuple[Task, ...], root_of: Callable[[Task], Path]) -> str | None:
+    """Why a task's lookups do not resolve against its staged folder, or None if they all do."""
     try:
         for task in tasks:
-            _resolve_oracle(task, root)
+            _resolve_oracle(task, root_of(task))
     except (ValueError, UnicodeError):
         return "oracle_mismatch"
     return None
@@ -1233,14 +1346,21 @@ class _WitnessingAgent(ReActAgent):
         return response
 
 
-def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -> Observed:
+def _run_trial(
+    task: Task,
+    *,
+    config: AgentConfig,
+    client: OpenAI,
+    root: Path,
+    spec: FixtureSpec | None = None,
+) -> Observed:
     """One trial: a fresh agent, one conversation, and sanitized categories out."""
     agent = _WitnessingAgent(
         config=config,
         client=client,
         printer=lambda _: None,
         allowed_tools=task.allowlist,
-        before_model_request=lambda: verify_staged_fixture(root),
+        before_model_request=lambda: _verify_staged(root, spec),
     )
     turns = _turn_tasks(task)
     tools: list[str] = []
@@ -1310,29 +1430,68 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
     )
 
 
-def _validate_cohort_inputs(
+def _bank_specs(bank: Bank | None) -> dict[str, FixtureSpec]:
+    """The folders a bank brings, by name, after refusing anything malformed."""
+    if bank is None:
+        return {}
+    if (
+        type(bank) is not Bank
+        or type(bank.tasks) is not tuple
+        or type(bank.fixtures) is not tuple
+    ):
+        _invalid_trial_record()
+    specs: dict[str, FixtureSpec] = {}
+    for spec in bank.fixtures:
+        if (
+            type(spec) is not FixtureSpec
+            or type(spec.name) is not str
+            or not spec.name
+            or spec.name == FIXTURE.name
+            or spec.name in specs
+            or type(spec.files) is not tuple
+            or not spec.files
+            or any(type(name) is not str for name in spec.files)
+            or not _matches(_SAFE_SHA256, spec.sha256)
+            or not isinstance(spec.source, Path)
+        ):
+            _invalid_trial_record()
+        specs[spec.name] = spec
+    return specs
+
+
+def _validate_cohort_inputs(  # noqa: PLR0913 - the run's own inputs, all keyword-only
     *,
     cohort_id: str,
     tasks: tuple[Task, ...],
     repeats: int,
     preflight: Preflight,
-) -> tuple[str, str]:
+    specs: dict[str, FixtureSpec],
+    bank: Bank | None,
+) -> str:
+    """Refuse a malformed cohort before any request; return the protocol hash."""
     if type(repeats) is not int or not 1 <= repeats <= _MAX_REPEATS:
         _invalid_trial_record()
     if type(tasks) is not tuple or not tasks:
         _invalid_trial_record()
     seen_task_ids: set[str] = set()
     for task in tasks:
-        canonical_task = _validate_trial_identity(cohort_id, task, 1)
+        canonical_task = _validate_trial_identity(
+            cohort_id, task, 1, bank.tasks if type(bank) is Bank else ()
+        )
         if canonical_task.task_id in seen_task_ids:
             _invalid_trial_record()
         seen_task_ids.add(canonical_task.task_id)
+        try:
+            folder = _task_dir(canonical_task.subject)
+        except ValueError:
+            _invalid_trial_record()
+        if folder not in specs:
+            _invalid_trial_record()
 
-    fixture_hash = FROZEN_FIXTURE_SHA256
-    _validate_preflight_record(preflight, fixture_hash, "0" * 64)
+    _validate_preflight_record(preflight, FROZEN_FIXTURE_SHA256, "0" * 64)
     protocol_hash = protocol_sha256(tasks, preflight)
-    _validate_preflight_record(preflight, fixture_hash, protocol_hash)
-    return fixture_hash, protocol_hash
+    _validate_preflight_record(preflight, FROZEN_FIXTURE_SHA256, protocol_hash)
+    return protocol_hash
 
 
 def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
@@ -1345,6 +1504,7 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
     repeats: int = 3,
     root: Path = PROJECT,
     observe_revision: Callable[[], tuple[str, bool | str]] = _observe_revision,
+    bank: Bank | None = None,
 ) -> CohortResult:
     """Run every task ``repeats`` times and return one record per trial.
 
@@ -1359,15 +1519,24 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
     and after every trial; a trial that ends with a changed or unconfirmed model
     gets no record. A swap undone again within one trial goes unseen.
 
+    ``bank`` is a verified local bank (see ``eval_bank.load_bank``). A task that is
+    not one of the frozen ``TASKS`` must be one of its tasks, and reads the one
+    folder the bank holds for it: each folder is staged in a temporary root of its
+    own, so a trial's workspace holds that task's files and nothing else, and the
+    staged copy is re-hashed before every model request.
+
     Nothing is written to disk. The records are returned for the caller to
     persist where the contract permits, which is outside the repository under a
     retention period the owner has not yet set.
     """
-    fixture_hash, protocol_hash = _validate_cohort_inputs(
+    specs = {FIXTURE.name: _frozen_spec(root), **_bank_specs(bank)}
+    protocol_hash = _validate_cohort_inputs(
         cohort_id=cohort_id,
         tasks=tasks,
         repeats=repeats,
         preflight=preflight,
+        specs=specs,
+        bank=bank,
     )
     # The caller's preflight label is not evidence about the actual client.
     # Inspect the URL and network stack before the first possible model call.
@@ -1388,63 +1557,60 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
 
     previous = get_workspace()
     started = 0
-    with _run_record_context(), tempfile.TemporaryDirectory(
-        prefix="omniagent-eval-"
-    ) as scratch:
-      staged_root = Path(scratch)
-      staged_fixture = staged_root / FIXTURE.name
-      try:
-        source = root / FIXTURE.name
-        validate_fixture(source)
-        staged_fixture.mkdir()
-        for name in sorted(FIXTURE_FILES):
-            # Normalize checkout line endings before freezing the bytes read by tools.
-            content = (source / name).read_text(encoding="utf-8")
-            (staged_fixture / name).write_bytes(content.encode("utf-8"))
-        verify_staged_fixture(staged_root)
-        # Every lookup resolves now, before the first request, so a bank that
-        # cannot be graded stops the cohort here and not at the trial that
-        # reaches the bad lookup.
-        stopped_on = stopped_on or _oracle_mismatch(tasks, staged_root)
-        set_workspace(fixture_only_workspace(staged_root, staged_fixture))
-        for task in tasks:
-            for repeat in range(1, repeats + 1):
-                if stopped_on is not None:
-                    break
-                verify_staged_fixture(staged_root)
-                started += 1
-                observed = _run_trial(task, config=config, client=client, root=staged_root)
-                verify_staged_fixture(staged_root)
-                stopped_on = _model_mismatch(preflight, observe_model)
-                if stopped_on is not None:
-                    break
-                records.append(
-                    trial_record(
-                        cohort_id=cohort_id,
-                        task=task,
-                        repeat=repeat,
-                        preflight=preflight,
-                        endpoint=enforced_endpoint,
-                        fixture_hash=fixture_hash,
-                        protocol_hash=protocol_hash,
-                        observed=observed,
+    with _run_record_context(), ExitStack() as stack:
+        try:
+            used = sorted({_task_dir(task.subject) for task in tasks})
+            staged = _stage_fixtures(stack, [specs[name] for name in used])
+            # Every lookup resolves now, before the first request, so a bank that
+            # cannot be graded stops the cohort here and not at the trial that
+            # reaches the bad lookup.
+            stopped_on = stopped_on or _oracle_mismatch(
+                tasks, lambda task: staged[_task_dir(task.subject)].root
+            )
+            for task in tasks:
+                entry = staged[_task_dir(task.subject)]
+                set_workspace(_open_workspace(entry))
+                for repeat in range(1, repeats + 1):
+                    if stopped_on is not None:
+                        break
+                    _verify_staged(entry.root, entry.spec)
+                    started += 1
+                    observed = _run_trial(
+                        task, config=config, client=client, root=entry.root, spec=entry.spec
                     )
-                )
-                verify_staged_fixture(staged_root)
-                # A disallowed call stops that trial and is never retried; an
-                # unexpected tool or server error stops the cohort, which the
-                # run rules list among the conditions that make it incomplete.
-                if observed.execution_status in (TOOL_ERROR, AGENT_ERROR):
-                    stopped_on = observed.execution_status
-                    break
-        if stopped_on is None:
-            verify_staged_fixture(staged_root)
-      except TrialRecordSchemaError:
-        stopped_on = "invalid_trial_record"
-      except (FixtureDriftError, OSError, ValueError, UnicodeError):
-        stopped_on = stopped_on or "fixture_drift"
-      finally:
-        set_workspace(previous)
+                    _verify_staged(entry.root, entry.spec)
+                    stopped_on = _model_mismatch(preflight, observe_model)
+                    if stopped_on is not None:
+                        break
+                    records.append(
+                        trial_record(
+                            cohort_id=cohort_id,
+                            task=task,
+                            repeat=repeat,
+                            preflight=preflight,
+                            endpoint=enforced_endpoint,
+                            fixture_hash=entry.spec.sha256,
+                            protocol_hash=protocol_hash,
+                            observed=observed,
+                            bank=bank,
+                        )
+                    )
+                    _verify_staged(entry.root, entry.spec)
+                    # A disallowed call stops that trial and is never retried; an
+                    # unexpected tool or server error stops the cohort, which the
+                    # run rules list among the conditions that make it incomplete.
+                    if observed.execution_status in (TOOL_ERROR, AGENT_ERROR):
+                        stopped_on = observed.execution_status
+                        break
+            if stopped_on is None:
+                for entry in staged.values():
+                    _verify_staged(entry.root, entry.spec)
+        except TrialRecordSchemaError:
+            stopped_on = "invalid_trial_record"
+        except (FixtureDriftError, OSError, ValueError, UnicodeError):
+            stopped_on = stopped_on or "fixture_drift"
+        finally:
+            set_workspace(previous)
 
     if stopped_on is None:
         stopped_on = _revision_mismatch(preflight, observe_revision())

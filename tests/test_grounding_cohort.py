@@ -7,6 +7,7 @@ in-process HTTP server; none reaches a real model server.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import secrets as secrets_module
@@ -4028,3 +4029,374 @@ def test_a_result_clipped_and_nothing_else_marks_the_trial_trimmed(
     assert agent_module._CLIPPED in _everything_sent(fake)
     assert agent_module._ELIDED not in _everything_sent(fake)
     assert result.records[0]["history_trimmed"] is True
+
+
+# --------------------------------------------------------------------------- #
+# running a task from a local bank
+#
+# The bank here is synthetic and built in ``tmp_path``. ``Bank`` is what
+# ``eval_bank.load_bank`` hands over once the pinned hash matched.
+# --------------------------------------------------------------------------- #
+
+
+def _spec_of(source: Path, name: str) -> cohort_module.FixtureSpec:
+    """The spec of ``source/name``, hashed with the staged-copy recipe."""
+    files = tuple(sorted(entry.name for entry in (source / name).iterdir()))
+    digest = hashlib.sha256()
+    for file_name in files:
+        digest.update(file_name.encode("utf-8") + b"\0")
+        digest.update((source / name / file_name).read_bytes() + b"\0")
+    return cohort_module.FixtureSpec(name, files, digest.hexdigest(), source / name)
+
+
+def _bank_task(name: str, task_id: str, key: str = "rec-1", **fields: Any) -> Task:
+    values: dict[str, Any] = {
+        "task_id": task_id,
+        "variant": "v1",
+        "prompt": f"Which carrier-code does {key} have?",
+        "subject": f"{name}/sheet-a.txt",
+        "key_column": "record-id",
+        "key_value": key,
+        "answer_column": "carrier-code",
+        "allowlist": ("read_file", "list_directory"),
+        "category": "tool-selection",
+    }
+    values.update(fields)
+    return Task(**values)
+
+
+def _bank(tmp_path: Path, *names: str) -> tuple[cohort_module.Bank, Path]:
+    """One folder per name, each holding two ledgers, and a task over each."""
+    source = tmp_path / "bank-source"
+    source.mkdir()
+    specs, tasks = [], []
+    for number, name in enumerate(names, start=1):
+        folder = source / name
+        folder.mkdir()
+        (folder / "sheet-a.txt").write_bytes(_ledger(_ROWS_A).encode("utf-8"))
+        (folder / "sheet-b.txt").write_bytes(_ledger(_ROWS_B).encode("utf-8"))
+        specs.append(_spec_of(source, name))
+        tasks.append(_bank_task(name, f"bank-{number}"))
+    return cohort_module.Bank(tuple(tasks), tuple(specs)), source
+
+
+def _bank_cohort(
+    bank: cohort_module.Bank,
+    replies: list[str],
+    *,
+    tasks: tuple[Task, ...] | None = None,
+    **kw: Any,
+) -> tuple[CohortResult, FakeOpenAI]:
+    fake = FakeOpenAI(replies=replies)
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=bank.tasks if tasks is None else tasks,
+        repeats=kw.pop("repeats", 1),
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+        bank=bank,
+        **kw,
+    )
+    return result, fake
+
+
+def _says_amber() -> str:
+    return _answer_step("The token is amber-fox-11.")
+
+
+def test_a_bank_task_is_run_and_recorded_under_its_own_category_and_folder_hash(
+    tmp_path: Path,
+) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+
+    result, _ = _bank_cohort(bank, [_says_amber()])
+
+    record = result.records[0]
+    assert result.stopped_on is None
+    assert (record["task_id"], record["category"]) == ("bank-1", "tool-selection")
+    assert record["fixture_sha256"] == bank.fixtures[0].sha256
+    assert record["primary_outcome"] == "correct"
+
+
+def test_a_trial_workspace_holds_the_folder_of_its_own_task_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    bank, source = _bank(tmp_path, "case-1", "case-2")
+    (source / "bank.json").write_bytes(b"sealed")
+    listing = "Thought: look\nAction: list_directory\nAction Input: ."
+
+    result, fake = _bank_cohort(bank, [listing, _says_amber(), listing, _says_amber()])
+
+    # The whole listing of the workspace root is the one folder, and no more.
+    assert result.stopped_on is None
+    assert _sent(fake, 1)[-1][1] == "Observation: .:\n  case-1/"
+    assert _sent(fake, 3)[-1][1] == "Observation: .:\n  case-2/"
+
+
+def test_two_bank_folders_give_each_record_its_own_fixture_hash(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1", "case-2")
+    (bank.fixtures[1].source / "notes.txt").write_bytes(b"Only prose here.\n")
+    other = _spec_of(tmp_path / "bank-source", "case-2")
+    bank = cohort_module.Bank(bank.tasks, (bank.fixtures[0], other))
+
+    result, _ = _bank_cohort(bank, [_says_amber(), _says_amber()])
+
+    hashes = [record["fixture_sha256"] for record in result.records]
+    assert hashes == [bank.fixtures[0].sha256, other.sha256]
+    assert hashes[0] != hashes[1]
+
+
+def test_bank_tasks_and_frozen_tasks_run_in_one_cohort(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    frozen = [_read_step(TASKS[0]), _answer_step(f"The value is {accepted_answer(TASKS[0])}.")]
+
+    result, _ = _bank_cohort(bank, [*frozen, _says_amber()], tasks=(TASKS[0], bank.tasks[0]))
+
+    assert [record["category"] for record in result.records] == [
+        "evidence-grounding",
+        "tool-selection",
+    ]
+    assert result.records[0]["fixture_sha256"] == cohort_module.FROZEN_FIXTURE_SHA256
+
+
+def test_the_workspace_a_bank_run_found_is_the_one_it_leaves(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    before = get_workspace()
+
+    _bank_cohort(bank, [_says_amber()])
+
+    assert get_workspace() is before
+
+
+def test_a_task_that_is_neither_frozen_nor_in_the_bank_is_refused(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    stranger = replace(bank.tasks[0], task_id="bank-9")
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=(stranger,), repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=bank,
+        )
+
+    assert fake.calls == []
+
+
+def test_a_bank_task_is_refused_when_no_bank_is_handed_over(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(),
+        )
+
+    assert fake.calls == []
+
+
+def test_a_bank_task_whose_folder_the_bank_does_not_hold_is_refused(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    no_folder = cohort_module.Bank(bank.tasks, ())
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=no_folder,
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["frozen-name", "duplicate", "bad-hash", "no-files", "file-not-text", "source-not-path"],
+)
+def test_a_malformed_bank_is_refused_before_any_request(tmp_path: Path, change: str) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    spec = bank.fixtures[0]
+    bad: tuple[Any, ...]
+    if change == "frozen-name":
+        # The task's own folder stays in the bank, so only the name can refuse it.
+        bad = (spec, replace(spec, name=FIXTURE.name))
+    elif change == "duplicate":
+        bad = (spec, spec)
+    elif change == "bad-hash":
+        bad = (replace(spec, sha256="xyz"),)
+    elif change == "no-files":
+        bad = (replace(spec, files=()),)
+    elif change == "file-not-text":
+        bad = (replace(spec, files=(*spec.files, cast("Any", 7))),)
+    else:
+        bad = (replace(spec, source=cast("Any", "somewhere")),)
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=cohort_module.Bank(bank.tasks, bad),
+        )
+
+    assert fake.calls == []
+
+
+def test_a_bank_that_is_not_a_bank_is_refused_before_any_request(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    fake = FakeOpenAI(replies=[_says_amber()])
+
+    with pytest.raises(TrialRecordSchemaError):
+        run_cohort(
+            preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+            tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+            observe_model=_fixed_model(), bank=(bank.tasks, bank.fixtures),  # type: ignore[arg-type]
+        )
+
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("change", ["modified", "extra", "missing", "subfolder"])
+def test_a_bank_folder_that_differs_from_its_frozen_hash_starts_no_trial(
+    tmp_path: Path, change: str
+) -> None:
+    bank, source = _bank(tmp_path, "case-1")
+    folder = source / "case-1"
+    if change == "modified":
+        (folder / "sheet-a.txt").write_bytes(_ledger(_ROWS_B).encode("utf-8"))
+    elif change == "extra":
+        (folder / "sheet-c.txt").write_bytes(b"x\n")
+    elif change == "missing":
+        (folder / "sheet-b.txt").unlink()
+    else:
+        (folder / "inner").mkdir()
+
+    result, fake = _bank_cohort(bank, [_says_amber()])
+
+    assert (result.stopped_on, result.started) == ("fixture_drift", 0)
+    assert fake.calls == []
+
+
+def test_a_bank_folder_holding_a_symlink_starts_no_trial(tmp_path: Path) -> None:
+    bank, source = _bank(tmp_path, "case-1")
+    (source / "case-1" / "sheet-b.txt").unlink()
+    try:
+        (source / "case-1" / "sheet-b.txt").symlink_to(source / "case-1" / "sheet-a.txt")
+    except OSError:
+        pytest.skip("this account may not create symlinks")
+
+    result, fake = _bank_cohort(bank, [_says_amber()])
+
+    assert (result.stopped_on, result.started) == ("fixture_drift", 0)
+    assert fake.calls == []
+
+
+def test_a_staged_bank_copy_that_changes_between_requests_stops_the_cohort(
+    tmp_path: Path,
+) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    listing = "Thought: look\nAction: list_directory\nAction Input: ."
+    fake = FakeOpenAI(replies=[listing, _says_amber()])
+
+    def change_after_request() -> None:
+        (get_workspace().root / "case-1" / "sheet-a.txt").write_bytes(b"changed")
+
+    fake.completions.after_create = change_after_request
+    result = run_cohort(
+        preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+        tasks=bank.tasks, repeats=2, observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(), bank=bank,
+    )
+
+    assert result.stopped_on == "fixture_drift"
+    assert len(fake.calls) == 1
+    assert result.records == ()
+
+
+def test_a_staged_bank_copy_that_gains_a_file_between_requests_stops_the_cohort(
+    tmp_path: Path,
+) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    listing = "Thought: look\nAction: list_directory\nAction Input: ."
+    fake = FakeOpenAI(replies=[listing, _says_amber()])
+
+    def add_after_request() -> None:
+        (get_workspace().root / "case-1" / "extra.txt").write_bytes(b"x")
+
+    fake.completions.after_create = add_after_request
+    result = run_cohort(
+        preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+        tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(), bank=bank,
+    )
+
+    assert result.stopped_on == "fixture_drift"
+    assert len(fake.calls) == 1
+
+
+def test_a_bank_task_whose_lookup_does_not_resolve_stops_before_the_first_request(
+    tmp_path: Path,
+) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    broken = replace(bank.tasks[0], key_value="rec-99")
+    bank = cohort_module.Bank((broken,), bank.fixtures)
+
+    result, fake = _bank_cohort(bank, [_says_amber()])
+
+    assert (result.stopped_on, result.started) == ("oracle_mismatch", 0)
+    assert fake.calls == []
+
+
+def test_a_bank_record_is_refused_when_the_task_was_relabelled(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+    relabelled = replace(bank.tasks[0], category="abstention")
+
+    with pytest.raises(TrialRecordSchemaError):
+        trial_record(
+            cohort_id="c1", task=relabelled, repeat=1, preflight=_preflight(),
+            fixture_hash="f" * 64, protocol_hash="e" * 64, observed=_observed(),
+            bank=bank,
+        )
+
+
+def test_a_bank_record_is_made_only_when_the_bank_is_handed_over(tmp_path: Path) -> None:
+    bank, _ = _bank(tmp_path, "case-1")
+
+    record = trial_record(
+        cohort_id="c1", task=bank.tasks[0], repeat=1, preflight=_preflight(),
+        fixture_hash="f" * 64, protocol_hash="e" * 64, observed=_observed(), bank=bank,
+    )
+    with pytest.raises(TrialRecordSchemaError):
+        trial_record(
+            cohort_id="c1", task=bank.tasks[0], repeat=1, preflight=_preflight(),
+            fixture_hash="f" * 64, protocol_hash="e" * 64, observed=_observed(),
+        )
+
+    assert record["category"] == "tool-selection"
+
+
+def test_a_staged_bank_root_that_gains_a_sibling_between_requests_stops_the_cohort(
+    tmp_path: Path,
+) -> None:
+    """The workspace is the staged root, so anything beside the folder is reachable."""
+    bank, _ = _bank(tmp_path, "case-1")
+    listing = "Thought: look\nAction: list_directory\nAction Input: ."
+    fake = FakeOpenAI(replies=[listing, _says_amber()])
+
+    def add_beside_the_folder() -> None:
+        (get_workspace().root / "bank.json").write_bytes(b"{}")
+
+    fake.completions.after_create = add_beside_the_folder
+    result = run_cohort(
+        preflight=_preflight(), client=fake.as_client(), cohort_id="c1",
+        tasks=bank.tasks, repeats=1, observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(), bank=bank,
+    )
+
+    assert result.stopped_on == "fixture_drift"
+    assert len(fake.calls) == 1
