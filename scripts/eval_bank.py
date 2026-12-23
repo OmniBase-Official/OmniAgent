@@ -154,8 +154,8 @@ def _check_entry(path: Path, *, directory: bool) -> None:
     """Refuse links, reparse points and the wrong entry type, as the fixture rule does."""
     try:
         metadata = path.lstat()
-    except OSError as exc:
-        raise BankError("the bank cannot be read") from exc
+    except OSError:
+        raise BankError("the bank cannot be read") from None
     reparse = getattr(metadata, "st_file_attributes", 0) & getattr(
         stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
     )
@@ -170,8 +170,8 @@ def _read_bounded(path: Path, limit: int) -> bytes:
     try:
         with path.open("rb") as handle:
             data = handle.read(limit + 1)
-    except OSError as exc:
-        raise BankError("the bank cannot be read") from exc
+    except OSError:
+        raise BankError("the bank cannot be read") from None
     if len(data) > limit:
         raise BankError("a bank file is larger than its limit")
     return data
@@ -190,8 +190,8 @@ def _snapshot(directory: Path) -> _Snapshot:
     dirs = ["fixtures"]
     try:
         folders = sorted(fixtures.iterdir(), key=lambda entry: entry.name)
-    except OSError as exc:
-        raise BankError("the bank cannot be read") from exc
+    except OSError:
+        raise BankError("the bank cannot be read") from None
     if len(folders) > _MAX_FIXTURE_DIRS:
         raise BankError("the bank holds too many fixture folders")
     for folder in folders:
@@ -199,8 +199,8 @@ def _snapshot(directory: Path) -> _Snapshot:
         dirs.append(f"fixtures/{folder.name}")
         try:
             entries = sorted(folder.iterdir(), key=lambda entry: entry.name)
-        except OSError as exc:
-            raise BankError("the bank cannot be read") from exc
+        except OSError:
+            raise BankError("the bank cannot be read") from None
         if len(entries) > _MAX_FIXTURE_FILES:
             raise BankError("a fixture folder holds too many files")
         for entry in entries:
@@ -365,8 +365,8 @@ def _fixture_specs(snapshot: _Snapshot, directory: Path) -> tuple[FixtureSpec, .
                 raise BankError("a fixture file name is not a plain name")
             try:
                 data.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise BankError("a fixture file is not UTF-8 text") from exc
+            except UnicodeDecodeError:
+                raise BankError("a fixture file is not UTF-8 text") from None
             if b"\r" in data:
                 raise BankError("a fixture file holds a carriage return")
             digest.update(file_name.encode("utf-8") + b"\0" + data + b"\0")
@@ -390,8 +390,8 @@ def _parse(snapshot: _Snapshot, directory: Path, digest: str) -> Bank:
             object_pairs_hook=_unique_pairs,
             parse_constant=_refuse_constant,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-        raise BankError("bank.json is not valid JSON") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise BankError("bank.json is not valid JSON") from None
     data = _exact_dict(document, frozenset({"schema", "tasks"}), frozenset({"schema", "tasks"}))
     if data["schema"] != _SCHEMA or type(data["schema"]) is not int:
         raise BankError("bank.json has a schema this loader does not know")

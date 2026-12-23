@@ -94,8 +94,8 @@ def staged_fixture_sha256(root: Path) -> str:
             digest.update(name.encode("utf-8") + b"\0")
             digest.update((fixture / name).read_bytes() + b"\0")
         return digest.hexdigest()
-    except (OSError, ValueError) as exc:
-        raise FixtureDriftError("fixture unreadable or invalid") from exc
+    except (OSError, ValueError):
+        raise FixtureDriftError("fixture unreadable or invalid") from None
 
 
 def verify_staged_fixture(root: Path) -> None:
@@ -190,8 +190,8 @@ def _staged_bank_sha256(root: Path, spec: FixtureSpec) -> str:
             digest.update(name.encode("utf-8") + b"\0")
             digest.update((folder / name).read_bytes() + b"\0")
         return digest.hexdigest()
-    except (OSError, ValueError) as exc:
-        raise FixtureDriftError("fixture unreadable or invalid") from exc
+    except (OSError, ValueError):
+        raise FixtureDriftError("fixture unreadable or invalid") from None
 
 
 def _verify_staged(root: Path, spec: FixtureSpec | None) -> None:

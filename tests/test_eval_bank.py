@@ -11,6 +11,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -344,6 +345,79 @@ def test_the_synthetic_bank_loads_and_passes_its_check(tmp_path: Path) -> None:
     assert len(bank.tasks) == 10
     assert len(bank.fixtures) == 10
     assert check_bank(bank, directory) == []
+
+
+# --------------------------------------------------------------------------- #
+# what a failed read leaves behind: no path and no byte in the exception chain
+# --------------------------------------------------------------------------- #
+
+_MARKER = "marker-9c41"
+
+
+def _assert_chain_is_cut(error: BaseException, *, leaked: str) -> None:
+    """The error shows nothing of what failed: no cause, no printed context, no marker."""
+    shown = "".join(traceback.format_exception(error))
+    assert error.__cause__ is None
+    assert error.__suppress_context__ is True
+    assert leaked not in shown
+
+
+def _fail_with_a_path(monkeypatch: pytest.MonkeyPatch, method: str, target: Path) -> None:
+    """Make ``Path.<method>`` fail on ``target`` the way the OS does: with the path in the text."""
+    real = getattr(Path, method)
+
+    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == target:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, failing)
+
+
+@pytest.mark.parametrize(
+    ("method", "relative"),
+    [
+        ("lstat", ""),
+        ("open", "bank.json"),
+        ("iterdir", "fixtures"),
+        ("iterdir", "fixtures/depot-01"),
+    ],
+    ids=["lstat", "open", "list-fixtures", "list-folder"],
+)
+def test_a_bank_that_cannot_be_read_does_not_show_the_path_the_os_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, relative: str
+) -> None:
+    directory = _bank_dir(tmp_path, name=_MARKER)
+    _fail_with_a_path(monkeypatch, method, directory / relative if relative else directory)
+
+    with pytest.raises(BankError, match="the bank cannot be read") as caught:
+        eval_bank._snapshot(directory)
+
+    _assert_chain_is_cut(caught.value, leaked=_MARKER)
+
+
+def test_a_fixture_that_is_not_text_does_not_show_the_byte_that_failed(tmp_path: Path) -> None:
+    directory = _bank_dir(tmp_path, name=_MARKER)
+    target = next((directory / "fixtures").iterdir()) / "sheet-a.txt"
+    target.write_bytes(b"\xff\xfe")
+
+    with pytest.raises(BankError, match="not UTF-8 text") as caught:
+        _parsed(directory)
+
+    _assert_chain_is_cut(caught.value, leaked="0xff")
+
+
+@pytest.mark.parametrize("raw", [b"\xff\xfe", b"{", b"[" * 200_000], ids=["bytes", "json", "deep"])
+def test_a_bank_file_that_is_not_json_does_not_show_what_the_parser_saw(
+    tmp_path: Path, raw: bytes
+) -> None:
+    directory = _bank_dir(tmp_path, name=_MARKER)
+    (directory / "bank.json").write_bytes(raw)
+
+    with pytest.raises(BankError, match="not valid JSON") as caught:
+        _parsed(directory)
+
+    _assert_chain_is_cut(caught.value, leaked="0xff")
 
 
 def test_the_loader_and_the_run_enforce_one_pin() -> None:

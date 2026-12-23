@@ -14,6 +14,7 @@ import secrets as secrets_module
 import shutil
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -4346,6 +4347,54 @@ def test_a_bank_folder_that_differs_from_its_frozen_hash_starts_no_trial(
 
     assert (result.stopped_on, result.started) == ("fixture_drift", 0)
     assert fake.calls == []
+
+
+def _fail_reading_with_a_path(monkeypatch: pytest.MonkeyPatch, method: str, target: Path) -> None:
+    """Make ``Path.<method>`` fail on ``target`` as the OS does: with the path in the text."""
+    real = getattr(Path, method)
+
+    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == target:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, failing)
+
+
+def _assert_drift_error_shows_no_path(error: BaseException, marker: str) -> None:
+    shown = "".join(traceback.format_exception(error))
+    assert error.__cause__ is None
+    assert error.__suppress_context__ is True
+    assert marker not in shown
+
+
+def test_a_staged_bank_copy_that_cannot_be_read_does_not_show_the_path_the_os_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bank, source = _bank(tmp_path, "case-1")
+    root = tmp_path / "marker-5d2e"
+    shutil.copytree(source / "case-1", root / "case-1")
+    spec = bank.fixtures[0]
+    _fail_reading_with_a_path(monkeypatch, "read_bytes", root / "case-1" / spec.files[0])
+
+    with pytest.raises(cohort_module.FixtureDriftError, match="unreadable or invalid") as caught:
+        cohort_module._staged_bank_sha256(root, spec)
+
+    _assert_drift_error_shows_no_path(caught.value, "marker-5d2e")
+
+
+def test_a_staged_frozen_fixture_that_cannot_be_read_does_not_show_the_path_the_os_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "marker-5d2e"
+    shutil.copytree(FIXTURE, root / FIXTURE.name)
+    first = root / FIXTURE.name / min(entry.name for entry in FIXTURE.iterdir())
+    _fail_reading_with_a_path(monkeypatch, "read_bytes", first)
+
+    with pytest.raises(cohort_module.FixtureDriftError, match="unreadable or invalid") as caught:
+        cohort_module.staged_fixture_sha256(root)
+
+    _assert_drift_error_shows_no_path(caught.value, "marker-5d2e")
 
 
 def test_a_bank_folder_holding_a_symlink_starts_no_trial(tmp_path: Path) -> None:
