@@ -39,6 +39,8 @@ sys.path.insert(0, str(PROJECT / "scripts"))
 from eval_workspace import FIXTURE_FILES, fixture_only_workspace, validate_fixture
 
 from agent import (
+    _CLIPPED,
+    _ELIDED,
     AgentConfig,
     AgentError,
     ReActAgent,
@@ -689,6 +691,7 @@ def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], l
                 observed.answer_names_distractor,
                 observed.tools_within_allowlist,
                 observed.abstained,
+                observed.history_trimmed,
             )
         )
     ):
@@ -762,6 +765,10 @@ class Observed:
     #: Whether the task's intermediate facts appeared in its tool results, in
     #: order. None when the task has none.
     intermediate_ok: bool | None = None
+    #: A request was trimmed to fit the context window: an earlier turn dropped, or
+    #: a tool result elided or clipped. A trial whose model never saw part of the
+    #: conversation must not pool with one that did.
+    history_trimmed: bool = False
 
 
 def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
@@ -893,6 +900,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
             else None
         ),
         "intermediate_ok": observed.intermediate_ok,
+        "history_trimmed": observed.history_trimmed,
     }
 
 
@@ -1188,13 +1196,35 @@ class _WitnessingAgent(ReActAgent):
     asked: bool
     #: Each tool step with the result the next answered request carried.
     given: list[tuple[Step, str]]
+    #: Whether any request, in any turn, was trimmed to fit the window. Sticky: a
+    #: fresh agent is made for each trial and nothing resets it.
+    trimmed: bool = False
 
     def run(self, question: str) -> str:
         self.asked, self.given = False, []
         return super().run(question)
 
+    def _was_trimmed(self, messages: list[dict[str, Any]]) -> bool:
+        """Whether this request is not the whole conversation.
+
+        Fitting the window drops earlier turns from the front of the history and
+        replaces older tool interactions or the newest result with a marker. An
+        untrimmed request starts with the system prompt and then exactly the
+        history. A marker a model wrote itself would flag a trial that was not
+        trimmed; that error is the safe one for a flag meant to keep trials apart.
+        """
+        history = list(self.history)
+        if messages[1 : 1 + len(history)] != history:
+            return True
+        return any(
+            _ELIDED in str(message.get("content") or "")
+            or _CLIPPED in str(message.get("content") or "")
+            for message in messages
+        )
+
     def _create_completion(self, **kwargs: Any) -> Any:
         self.asked = True
+        self.trimmed = self.trimmed or self._was_trimmed(kwargs["messages"])
         response = super()._create_completion(**kwargs)
         # Reached only for a request that was answered.
         step = self.last_trace[-1] if self.last_trace else None
@@ -1276,6 +1306,7 @@ def _run_trial(task: Task, *, config: AgentConfig, client: OpenAI, root: Path) -
         tools_within_allowlist=not disallowed,
         abstained=abstained,
         intermediate_ok=_facts_seen(task, results, root=root),
+        history_trimmed=agent.trimmed,
     )
 
 

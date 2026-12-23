@@ -338,6 +338,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "primary_outcome": "correct",
         "sequence_ok": None,
         "intermediate_ok": None,
+        "history_trimmed": False,
     }
 
 
@@ -3034,12 +3035,14 @@ def test_facts_may_be_seen_across_turns(monkeypatch: pytest.MonkeyPatch) -> None
     assert result.records[0]["intermediate_ok"] is True
 
 
-def _narrow_window(monkeypatch: pytest.MonkeyPatch, *observations: str, steps: int = 8) -> None:
+def _narrow_window(
+    monkeypatch: pytest.MonkeyPatch, *observations: str, steps: int = 8, call: str | None = None
+) -> None:
     """Leave the request after the last tool call 30 tokens short of room for it."""
     with monkeypatch.context() as scratch:
         _results(scratch, *observations)
         task = _freeze(scratch, _fact_task())
-        calls = [_call("read_file")] * len(observations)
+        calls = [call or _call("read_file")] * len(observations)
         _, fake = _cohort(task, [*calls, _says(0)], max_steps=steps)
     request = fake.calls[len(observations)]["messages"]
     needed = sum(agent_module._estimate_tokens(m) for m in request)
@@ -3888,3 +3891,140 @@ def test_a_folder_that_is_a_junction_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="links"):
         accepted_answer(_lookup_task("case-1/sheet-a.txt", "rec-1"), root=tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# the record says whether the request was trimmed to fit the window
+#
+# Fitting the window drops earlier turns and elides or clips tool results, so a
+# trial whose model never saw part of the conversation must not pool with one
+# that did (open item C-SE-22).
+# --------------------------------------------------------------------------- #
+
+
+def test_the_record_carries_whether_the_history_was_trimmed() -> None:
+    kept = trial_record(
+        cohort_id="c1", task=TASKS[0], repeat=1, preflight=_preflight(),
+        fixture_hash="f" * 64, protocol_hash="e" * 64, observed=_observed(),
+    )
+    cut = trial_record(
+        cohort_id="c1", task=TASKS[0], repeat=1, preflight=_preflight(),
+        fixture_hash="f" * 64, protocol_hash="e" * 64,
+        observed=_observed(history_trimmed=True),
+    )
+
+    assert (kept["history_trimmed"], cut["history_trimmed"]) == (False, True)
+
+
+@pytest.mark.parametrize("value", [1, 0, None, "True"])
+def test_a_trimmed_flag_that_is_not_a_boolean_is_refused(value: object) -> None:
+    with pytest.raises(TrialRecordSchemaError):
+        trial_record(
+            cohort_id="c1", task=TASKS[0], repeat=1, preflight=_preflight(),
+            fixture_hash="f" * 64, protocol_hash="e" * 64,
+            observed=_observed(history_trimmed=value),
+        )
+
+
+def test_a_trial_that_fits_its_window_is_not_marked_trimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, _ = _cohort(task, [_says(0), _says(1)])
+
+    assert result.records[0]["history_trimmed"] is False
+
+
+@pytest.mark.parametrize("tail", [False, True], ids=["head-kept", "tail-kept"])
+def test_a_result_clipped_to_fit_the_window_marks_the_trial_trimmed(
+    monkeypatch: pytest.MonkeyPatch, tail: bool
+) -> None:
+    filler = "filler line\n" * 40
+    observation = (
+        f"{_token(1)}\n{filler}{_token(2)}" if tail else f"{_token(1)} {_token(2)}\n{filler}"
+    )
+    _narrow_window(monkeypatch, observation)
+    _results(monkeypatch, observation)
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, _ = _cohort(task, [_call("read_file"), _says(0)])
+
+    assert result.records[0]["history_trimmed"] is True
+
+
+def test_an_earlier_tool_interaction_elided_for_the_window_marks_the_trial_trimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observations = ("nothing " * 20, f"{_token(1)} {_token(2)}\n" + "filler line\n" * 40)
+    _narrow_window(monkeypatch, *observations)
+    _results(monkeypatch, *observations)
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, fake = _cohort(task, [_call("read_file"), _call("read_file"), _says(0)])
+
+    assert agent_module._ELIDED in _everything_sent(fake)
+    assert result.records[0]["history_trimmed"] is True
+
+
+def _window_that_drops_the_first_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Five tokens too small for turn two with the first turn's exchange in it."""
+    with monkeypatch.context() as scratch:
+        task = _freeze(scratch, _injected_task(follow_ups=1))
+        _, fake = _cohort(task, [_says(0), _says(1)])
+    needed = sum(agent_module._estimate_tokens(m) for m in fake.calls[1]["messages"])
+    config = agent_module.AgentConfig
+    window = needed + config.model_fields["reply_reserve"].default - 5
+    monkeypatch.setattr(cohort_module, "AgentConfig", partial(config, context_window=window))
+
+
+def test_an_earlier_turn_dropped_for_the_window_marks_the_trial_trimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _window_that_drops_the_first_turn(monkeypatch)
+    task = _freeze(monkeypatch, _injected_task(follow_ups=1))
+
+    result, fake = _cohort(task, [_says(0), _says(1)])
+
+    # The first turn's question is no longer in the second request ...
+    assert "Question 0" not in "".join(m["content"] for m in fake.calls[1]["messages"])
+    # ... and nothing else was trimmed, so only the dropped history can be the cause.
+    assert agent_module._ELIDED not in _everything_sent(fake)
+    assert agent_module._CLIPPED not in _everything_sent(fake)
+    assert result.records[0]["history_trimmed"] is True
+
+
+def test_a_trim_in_an_early_turn_still_marks_the_trial_when_a_later_turn_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observation = f"{_token(1)} {_token(2)}\n" + "filler line\n" * 40
+    _narrow_window(monkeypatch, observation)
+    _results(monkeypatch, observation)
+    task = _freeze(monkeypatch, _fact_task(follow_ups=1))
+
+    result, fake = _cohort(task, [_call("read_file"), _says(0), _says(1)])
+
+    # The last request carried the whole history, so only the earlier one was trimmed.
+    last = fake.calls[-1]["messages"]
+    assert agent_module._CLIPPED not in "".join(m["content"] for m in last)
+    assert result.records[0]["history_trimmed"] is True
+
+
+#: Shorter than the agent's elision stand-in, so fitting leaves it alone and
+#: clips the newest result instead.
+_SHORT_CALL = "Action: read_file\nAction Input: x"
+
+
+def test_a_result_clipped_and_nothing_else_marks_the_trial_trimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observation = f"{_token(1)} {_token(2)}\n" + "filler line\n" * 40
+    _narrow_window(monkeypatch, observation, call=_SHORT_CALL)
+    _results(monkeypatch, observation)
+    task = _freeze(monkeypatch, _fact_task())
+
+    result, fake = _cohort(task, [_SHORT_CALL, _says(0)])
+
+    assert agent_module._CLIPPED in _everything_sent(fake)
+    assert agent_module._ELIDED not in _everything_sent(fake)
+    assert result.records[0]["history_trimmed"] is True
