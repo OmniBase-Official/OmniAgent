@@ -22,7 +22,8 @@ import eval_bank
 import grounding_cohort as cohort_module
 import pytest
 from eval_bank import BankError, bank_sha256, check_bank, load_bank
-from grounding_cohort import TASKS, run_cohort
+from eval_records import DiscardingRecorder
+from grounding_cohort import TASKS
 
 from sandbox import SandboxError, Workspace
 from tests.fakes import FakeOpenAI
@@ -1419,7 +1420,8 @@ def test_a_loaded_bank_runs_through_the_cohort_and_each_record_names_its_categor
     fake = FakeOpenAI(replies=[listing, answer])
     preflight = _preflight()
 
-    result = run_cohort(
+    result = cohort_module.run_cohort(
+        recorder=DiscardingRecorder(),
         preflight=preflight,
         client=fake.as_client(),
         cohort_id="c1",

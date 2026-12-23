@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import grounding_cohort as cohort_module
 import httpx
 import pytest
+from eval_records import DiscardingRecorder
 from eval_workspace import fixture_only_workspace
 from grounding_cohort import (
     ARM,
@@ -45,7 +46,6 @@ from grounding_cohort import (
     is_abstention,
     primary_outcome,
     protocol_sha256,
-    run_cohort,
     trial_record,
 )
 from openai import APIConnectionError, OpenAI
@@ -54,6 +54,10 @@ import agent as agent_module
 import tools as tools_module
 from sandbox import SandboxError, get_workspace
 from tests.fakes import FakeOpenAI
+
+#: These tests are about the harness, not about what is kept: they say so by name, once. The
+#: recorder is still a required keyword of the real function (``tests/test_cohort_records.py``).
+run_cohort = partial(cohort_module.run_cohort, recorder=DiscardingRecorder())
 
 
 def _copy_fixture(destination: Path) -> Path:
@@ -272,6 +276,7 @@ def _observed(**overrides: object) -> Observed:
         "answer_names_distractor": False,
         "tools_within_allowlist": True,
         "abstained": False,
+        "answer_sha256": ("a" * 64,),
     }
     values.update(overrides)
     return Observed(**values)  # type: ignore[arg-type]
@@ -340,6 +345,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "sequence_ok": None,
         "intermediate_ok": None,
         "history_trimmed": False,
+        "answer_sha256": ["a" * 64],
     }
 
 
@@ -2094,7 +2100,7 @@ def _change_answer_at_request(
 
 def test_run_cohort_has_no_default_model_observer() -> None:
     """A default would have to contact a server."""
-    parameter = inspect.signature(run_cohort).parameters["observe_model"]
+    parameter = inspect.signature(cohort_module.run_cohort).parameters["observe_model"]
 
     assert parameter.default is inspect.Parameter.empty
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY

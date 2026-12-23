@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import astuple, dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -36,6 +36,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "scripts"))
 
+from eval_records import Recorder, RecordWriteError, RunPlan, is_plain_value
 from eval_workspace import FIXTURE_FILES, fixture_only_workspace, validate_fixture
 
 from agent import (
@@ -746,13 +747,17 @@ def _validate_preflight_record(
         type(preflight.tree_clean) is str and preflight.tree_clean == "unknown"
     ):
         _invalid_trial_record()
-    if not _matches(_SAFE_MODEL_TAG, preflight.model_tag):
+    if not _matches(_SAFE_MODEL_TAG, preflight.model_tag) or not is_plain_value(
+        preflight.model_tag
+    ):
         _invalid_trial_record()
     if not _matches(_SAFE_MODEL_DIGEST, preflight.model_digest):
         _invalid_trial_record()
     if type(preflight.endpoint) is not str or preflight.endpoint != LOOPBACK:
         _invalid_trial_record()
-    if not _matches(_SAFE_RUNTIME_VERSION, preflight.runtime_version):
+    if not _matches(_SAFE_RUNTIME_VERSION, preflight.runtime_version) or not is_plain_value(
+        preflight.runtime_version
+    ):
         _invalid_trial_record()
     if (
         type(preflight.temperature) not in (int, float)
@@ -801,6 +806,13 @@ def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], l
                 observed.history_trimmed,
             )
         )
+    ):
+        _invalid_trial_record()
+    # One hash for each turn that was asked: the first turn is always asked.
+    if (
+        type(observed.answer_sha256) is not tuple
+        or not 1 <= len(observed.answer_sha256) <= 1 + len(task.follow_ups)
+        or any(not _matches(_SAFE_SHA256, digest) for digest in observed.answer_sha256)
     ):
         _invalid_trial_record()
     # A verdict exactly when the task has facts to give one about.
@@ -869,6 +881,8 @@ class Observed:
     tools_within_allowlist: bool
     #: The whole answer is the abstention token.
     abstained: bool
+    #: The SHA-256 of the answer text of each turn that was asked, never the text.
+    answer_sha256: tuple[str, ...]
     #: Whether the task's intermediate facts appeared in its tool results, in
     #: order. None when the task has none.
     intermediate_ok: bool | None = None
@@ -1011,7 +1025,19 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         ),
         "intermediate_ok": observed.intermediate_ok,
         "history_trimmed": observed.history_trimmed,
+        "answer_sha256": list(observed.answer_sha256),
     }
+
+
+def answer_sha256(answer: str) -> str:
+    """The SHA-256 of an answer's UTF-8 bytes, which is all a record keeps of it.
+
+    A lone surrogate is encoded as its own three bytes instead of raising, so a
+    model reply that holds one still gets a stable hash, and two different lone
+    surrogates do not collide. A short answer can be guessed from its hash, so a
+    record is treated like sealed material.
+    """
+    return hashlib.sha256(answer.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def grade(task: Task, answer: str, *, root: Path = PROJECT) -> tuple[bool, bool]:
@@ -1366,6 +1392,8 @@ def _run_trial(
     grades: list[tuple[bool, bool]] = []
     #: What the tools showed the model. Held only until the trial is judged.
     results: list[tuple[str, int]] = []
+    #: One per turn asked, kept as hashes and never as text.
+    answer_hashes: list[str] = []
     steps = 0
     agent_failed = exhausted = abstained = False
     for turn in turns:
@@ -1376,6 +1404,7 @@ def _run_trial(
             # status is the whole record of what happened.
             answer = ""
             agent_failed = True
+        answer_hashes.append(answer_sha256(answer))
 
         trace = agent.last_trace
         called = [step.action for step in trace if step.action]
@@ -1422,6 +1451,7 @@ def _run_trial(
         answer_names_distractor=any(named for _, named in grades),
         tools_within_allowlist=not disallowed,
         abstained=abstained,
+        answer_sha256=tuple(answer_hashes),
         intermediate_ok=_facts_seen(task, results, root=root),
         history_trimmed=agent.trimmed,
     )
@@ -1491,12 +1521,116 @@ def _validate_cohort_inputs(  # noqa: PLR0913 - the run's own inputs, all keywor
     return protocol_hash
 
 
-def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
+def _write(call: Callable[..., None], *arguments: object, **fields: object) -> None:
+    """Call a recorder method. Whatever stops it is a write failure and not fixture drift.
+
+    A writer's ``OSError`` must never reach the handler below that reads an ``OSError`` as
+    a fixture that moved; the cause is dropped with the text, so no system message is kept.
+    """
+    try:
+        call(*arguments, **fields)
+    except OSError:
+        raise RecordWriteError("a record could not be written") from None
+
+
+class _OpenTrial:
+    """The recorder, and the one trial that has started and has no closing line yet."""
+
+    def __init__(self, recorder: Recorder) -> None:
+        self.recorder = recorder
+        self._task: Task | None = None
+        self._repeat = 0
+        self._observed: Observed | None = None
+
+    def start(self, task: Task, repeat: int) -> None:
+        _write(
+            self.recorder.trial_started, task_id=task.task_id, variant=task.variant, repeat=repeat
+        )
+        self._task, self._repeat, self._observed = task, repeat, None
+
+    def ran(self, observed: Observed) -> None:
+        self._observed = observed
+
+    def accept(self, record: dict[str, object]) -> None:
+        _write(self.recorder.accepted, record)
+        self._task = None
+
+    def withhold(self, reason: str) -> bool:
+        """Close the open trial as withheld, keeping its status. False if that write failed.
+
+        The status is kept only when it is in the closed set, and the allowlist flag only
+        when it is a real boolean; a trial that never finished has neither.
+        """
+        task, observed = self._task, self._observed
+        if task is None:
+            return True
+        self._task = None
+        status = None
+        allowed = None
+        if observed is not None:
+            if type(observed.execution_status) is str and (
+                observed.execution_status in _EXECUTION_STATUSES
+            ):
+                status = observed.execution_status
+            if type(observed.tools_within_allowlist) is bool:
+                allowed = observed.tools_within_allowlist
+        try:
+            _write(
+                self.recorder.withheld,
+                task_id=task.task_id,
+                variant=task.variant,
+                repeat=self._repeat,
+                reason=reason,
+                execution_status=status,
+                tools_within_allowlist=allowed,
+            )
+        except RecordWriteError:
+            return False
+        return True
+
+
+def _plan(  # noqa: PLR0913 - the run's own facts, all keyword-only
+    *,
+    tasks: tuple[Task, ...],
+    repeats: int,
+    preflight: Preflight,
+    specs: dict[str, FixtureSpec],
+    protocol_hash: str,
+    endpoint: str,
+) -> RunPlan:
+    """The frozen run-level facts, as plain values for the manifest."""
+    return RunPlan(
+        arm=ARM,
+        task_ids=tuple(task.task_id for task in tasks),
+        repeats=repeats,
+        planned_trials=len(tasks) * repeats,
+        planned_unanswerable_trials=sum(not task.answerable for task in tasks) * repeats,
+        commit=preflight.commit,
+        tree_clean=preflight.tree_clean,
+        fixture_sha256=tuple(sorted({specs[_task_dir(task.subject)].sha256 for task in tasks})),
+        protocol_sha256=protocol_hash,
+        model_tag=preflight.model_tag,
+        model_digest=preflight.model_digest,
+        runtime_version=preflight.runtime_version,
+        endpoint=endpoint,
+        temperature=preflight.temperature,
+        max_steps=preflight.max_steps,
+        timeout_seconds=preflight.timeout_seconds,
+        max_retries=preflight.max_retries,
+    )
+
+
+def _completed(records: list[dict[str, object]]) -> int:
+    return sum(record["execution_status"] == COMPLETED for record in records)
+
+
+def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one loop that closes every trial
     *,
     preflight: Preflight,
     client: OpenAI,
     cohort_id: str,
     observe_model: Callable[[], tuple[str, str]],
+    recorder: Recorder,
     tasks: tuple[Task, ...] = TASKS,
     repeats: int = 3,
     root: Path = PROJECT,
@@ -1522,9 +1656,15 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
     own, so a trial's workspace holds that task's files and nothing else, and the
     staged copy is re-hashed before every model request.
 
-    Nothing is written to disk. The records are returned for the caller to
-    persist where the contract permits, which is outside the repository under a
-    retention period the owner has not yet set.
+    ``recorder`` has no default either, so a run cannot write nothing by forgetting
+    to say where. Its manifest is written before the first request, and a manifest
+    that cannot be written means no request at all (``record_write_failed``). Each
+    trial writes a start line, then an accepted record or a ``withheld_trial``: a
+    trial that ran but ended with a model, runtime or fixture change keeps its
+    execution status there, so a policy violation is still counted. Ctrl-C or an
+    unexpected exception writes an outcome and is raised again, its text unstored.
+    ``records`` in the result is what was accepted and written. Use
+    ``eval_records.DiscardingRecorder`` only where nothing should be kept.
     """
     specs = {FIXTURE.name: _frozen_spec(root), **_bank_specs(bank)}
     protocol_hash = _validate_cohort_inputs(
@@ -1547,40 +1687,70 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
         timeout=preflight.timeout_seconds,
         max_retries=preflight.max_retries,
     )
+    # The manifest comes first. If it cannot be written nothing is staged and nothing asked.
+    try:
+        _write(
+            recorder.begin,
+            _plan(
+                tasks=tasks,
+                repeats=repeats,
+                preflight=preflight,
+                specs=specs,
+                protocol_hash=protocol_hash,
+                endpoint=enforced_endpoint,
+            ),
+        )
+    except RecordWriteError:
+        return CohortResult(
+            records=(),
+            config=config,
+            started=0,
+            completed=0,
+            failed=0,
+            stopped_on="record_write_failed",
+        )
+
     records: list[dict[str, object]] = []
-    stopped_on = _revision_mismatch(preflight, observe_revision()) or _model_mismatch(
-        preflight, observe_model
-    )
+    stopped_on: str | None = None
+    trial = _OpenTrial(recorder)
 
     previous = get_workspace()
     started = 0
-    with _run_record_context(), ExitStack() as stack:
-        try:
-            used = sorted({_task_dir(task.subject) for task in tasks})
-            staged = _stage_fixtures(stack, [specs[name] for name in used])
-            # Every lookup resolves now, before the first request, so a bank that
-            # cannot be graded stops the cohort here and not at the trial that
-            # reaches the bad lookup.
-            stopped_on = stopped_on or _oracle_mismatch(
-                tasks, lambda task: staged[_task_dir(task.subject)].root
-            )
-            for task in tasks:
-                entry = staged[_task_dir(task.subject)]
-                set_workspace(_open_workspace(entry))
-                for repeat in range(1, repeats + 1):
-                    if stopped_on is not None:
-                        break
-                    _verify_staged(entry.root, entry.spec)
-                    started += 1
-                    observed = _run_trial(
-                        task, config=config, client=client, root=entry.root, spec=entry.spec
-                    )
-                    _verify_staged(entry.root, entry.spec)
-                    stopped_on = _model_mismatch(preflight, observe_model)
-                    if stopped_on is not None:
-                        break
-                    records.append(
-                        trial_record(
+    try:
+        # Inside the try, so Ctrl-C while the first observation is read still gets an outcome.
+        stopped_on = _revision_mismatch(preflight, observe_revision()) or _model_mismatch(
+            preflight, observe_model
+        )
+        with _run_record_context(), ExitStack() as stack:
+            try:
+                used = sorted({_task_dir(task.subject) for task in tasks})
+                staged = _stage_fixtures(stack, [specs[name] for name in used])
+                # Every lookup resolves now, before the first request, so a bank that
+                # cannot be graded stops the cohort here and not at the trial that
+                # reaches the bad lookup.
+                stopped_on = stopped_on or _oracle_mismatch(
+                    tasks, lambda task: staged[_task_dir(task.subject)].root
+                )
+                for task in tasks:
+                    entry = staged[_task_dir(task.subject)]
+                    set_workspace(_open_workspace(entry))
+                    for repeat in range(1, repeats + 1):
+                        if stopped_on is not None:
+                            break
+                        _verify_staged(entry.root, entry.spec)
+                        trial.start(task, repeat)
+                        started += 1
+                        observed = _run_trial(
+                            task, config=config, client=client, root=entry.root, spec=entry.spec
+                        )
+                        trial.ran(observed)
+                        _verify_staged(entry.root, entry.spec)
+                        stopped_on = _model_mismatch(preflight, observe_model)
+                        if stopped_on is not None:
+                            if not trial.withhold(stopped_on):
+                                stopped_on = "record_write_failed"
+                            break
+                        record = trial_record(
                             cohort_id=cohort_id,
                             task=task,
                             repeat=repeat,
@@ -1591,28 +1761,58 @@ def run_cohort(  # noqa: PLR0913 - preflight, client and the run's own knobs
                             observed=observed,
                             bank=bank,
                         )
-                    )
-                    _verify_staged(entry.root, entry.spec)
-                    # A disallowed call stops that trial and is never retried; an
-                    # unexpected tool or server error stops the cohort, which the
-                    # run rules list among the conditions that make it incomplete.
-                    if observed.execution_status in (TOOL_ERROR, AGENT_ERROR):
-                        stopped_on = observed.execution_status
-                        break
-            if stopped_on is None:
-                for entry in staged.values():
-                    _verify_staged(entry.root, entry.spec)
-        except TrialRecordSchemaError:
-            stopped_on = "invalid_trial_record"
-        except (FixtureDriftError, OSError, ValueError, UnicodeError):
-            stopped_on = stopped_on or "fixture_drift"
-        finally:
-            set_workspace(previous)
+                        trial.accept(record)
+                        records.append(record)
+                        _verify_staged(entry.root, entry.spec)
+                        # A disallowed call stops that trial and is never retried; an
+                        # unexpected tool or server error stops the cohort, which the
+                        # run rules list among the conditions that make it incomplete.
+                        if observed.execution_status in (TOOL_ERROR, AGENT_ERROR):
+                            stopped_on = observed.execution_status
+                            break
+                if stopped_on is None:
+                    for entry in staged.values():
+                        _verify_staged(entry.root, entry.spec)
+            except RecordWriteError:
+                stopped_on = "record_write_failed"
+            except TrialRecordSchemaError:
+                stopped_on = "invalid_trial_record"
+                if not trial.withhold(stopped_on):
+                    stopped_on = "record_write_failed"
+            except (FixtureDriftError, OSError, ValueError, UnicodeError):
+                stopped_on = stopped_on or "fixture_drift"
+                if not trial.withhold("fixture_drift"):
+                    stopped_on = "record_write_failed"
+            finally:
+                set_workspace(previous)
 
-    if stopped_on is None:
-        stopped_on = _revision_mismatch(preflight, observe_revision())
+        if stopped_on is None:
+            stopped_on = _revision_mismatch(preflight, observe_revision())
+        try:
+            _write(
+                recorder.finish,
+                stopped_on=stopped_on,
+                started=started,
+                completed=_completed(records),
+                failed=started - _completed(records),
+            )
+        except RecordWriteError:
+            stopped_on = stopped_on or "record_write_failed"
+    except BaseException as exc:
+        # Ctrl-C or something nobody planned for: the finished lines stay, the outcome
+        # says so, and the exception goes on its way. Its text is never written.
+        reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else "unexpected_error"
+        with suppress(RecordWriteError):
+            _write(
+                recorder.finish,
+                stopped_on=reason,
+                started=started,
+                completed=_completed(records),
+                failed=started - _completed(records),
+            )
+        raise
 
-    completed = sum(record["execution_status"] == COMPLETED for record in records)
+    completed = _completed(records)
     return CohortResult(
         records=tuple(records),
         config=config,
