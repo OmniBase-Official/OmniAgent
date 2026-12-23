@@ -6,13 +6,16 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 ## [Unreleased]
 
 ### Added
+- An installed `omniagent` command for the interactive CLI, one-shot questions, and direct tool mode.
 - `scripts/eval_bank.py` loads and checks a local evaluation bank against a pinned SHA-256 before it parses anything. The bank itself is not published.
 - `README.md` is reorganised for first-time readers: highlights, a quick start, a documentation index and contributing links come first; the dataset and fine-tuning workflows moved under "For maintainers".
+
+### Security
+- The optional training extra pins Transformers to the Dependabot-patched version `5.25.0`.
 
 ## [0.1.0]
 
 ### Added
-- An installed `omniagent` command for the interactive CLI, one-shot questions, and direct tool mode.
 - A local-only ReAct agent that talks to a model on the user's machine, with structured logging and a pytest suite.
 - A typed tool layer: tool arguments are validated before a tool runs.
 - Read-only file tools behind a filesystem sandbox.
@@ -51,7 +54,6 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 - The WakaTime workflow and the README "Coding time" statistics were removed from the public tree.
 
 ### Security
-- The optional training extra pins Transformers to the Dependabot-patched version `5.25.0`.
 - Hard-linked files can no longer be used to escape the workspace.
 - Per-guard tests pin each tool-allowlist guard, and a 31-form corpus pins the endpoint policy.
 - Provenance readers and dataset exports have read limits, and deeply nested configuration, question banks and run manifests
