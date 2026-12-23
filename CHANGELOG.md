@@ -5,6 +5,10 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 
 ## [Unreleased]
 
+### Added
+- `scripts/eval_bank.py` loads and checks a local evaluation bank against a pinned SHA-256 before it parses anything. The bank itself is not published.
+- `README.md` is reorganised for first-time readers: highlights, a quick start, a documentation index and contributing links come first; the dataset and fine-tuning workflows moved under "For maintainers".
+
 ## [0.1.0]
 
 ### Added

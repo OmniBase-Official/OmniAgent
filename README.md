@@ -1,17 +1,64 @@
 # OmniAgent
 
-A local-only **ReAct (Reason + Act)** agent written in Python.
+**A local-only ReAct agent in plain Python. No agent framework, no cloud API, nothing leaves your machine.**
 
-No LangChain. No LlamaIndex. No cloud API. The agent talks to a model running on
-your own machine through [Ollama](https://ollama.com), using the `openai` client
-library pointed at `http://127.0.0.1:11434/v1`. Nothing leaves your machine.
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
+![Status: pre-release 0.1.0](https://img.shields.io/badge/status-pre--release%200.1.0-orange)
 
----
+OmniAgent talks to a model running on your own computer through [Ollama](https://ollama.com), using the `openai`
+client library pointed at a loopback address (`http://127.0.0.1:11434/v1`). There is no LangChain and no LlamaIndex.
+Most "agent" tutorials hide the interesting part behind a framework; OmniAgent keeps the loop in plain sight so you can
+read it, break it, and change it.
 
-## Why it exists
+[Quick start](#quick-start) · [How it works](#how-the-loop-works) · [Tools](#tools) · [Security model](#the-filesystem-boundary) ·
+[Usage](#usage) · [Documentation](#documentation) · [Contributing](#contributing)
 
-Most "agent" tutorials hide the interesting part behind a framework. OmniAgent
-keeps the loop in plain sight so you can read it, break it, and change it:
+## Highlights
+
+- **A loop you can read.** The ReAct engine (prompt, completion calls, output parsing, tool dispatch, memory) lives in
+  [`agent.py`](agent.py). A hard stop on `Observation:` stops a small model from inventing a tool's output.
+- **Seven read-only tools.** `calculate`, `get_current_time`, `read_file`, `list_directory`, `search_text`, `file_info`
+  and `inspect_config_precedence`. Arguments are validated by pydantic before a tool runs, and a bad call comes back as
+  an Observation the model can act on.
+- **A filesystem boundary.** File tools work inside one workspace. Paths are resolved and must stay inside it; hidden
+  files and credential-named files are refused ([`sandbox.py`](sandbox.py)).
+- **Loopback only.** Only loopback IP addresses are accepted as the model endpoint; hostnames are refused.
+- **No persistent run logs.** Diagnostics stay in memory unless you stream them to stderr.
+- **One settings layer.** One documented precedence, and `--print-config` names the layer each value came from.
+- **Three gates, no model needed.** `ruff`, `mypy` in strict mode and `pytest`; a scripted fake client stands in for
+  Ollama, so the suite runs without a model server.
+
+### What it is not
+
+OmniAgent is pre-release software (version 0.1.0) for one user on one machine. Its sandbox limits what a model-chosen
+path can read; it is **not** process isolation. It does not claim immunity to prompt injection or that a small model's
+answers are correct. See [SECURITY.md](SECURITY.md) and the
+[security and ethics notes](docs/architecture/security-and-ethics.md) for what is and is not in scope.
+
+## Quick start
+
+You need Python 3.12 or newer and [Ollama](https://ollama.com/download) running locally (`ollama serve`). Windows and
+Linux are supported; macOS is not tested.
+
+```bash
+git clone https://github.com/mntoyg/OmniAgent.git
+cd OmniAgent
+ollama pull qwen2.5-coder:7b
+python -m venv .venv
+```
+
+Activate the environment (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` on Linux), then:
+
+```bash
+pip install .
+omniagent --ask "What is 15% of 2400 plus the square root of 169?"
+```
+
+Run `omniagent` with no arguments for the interactive prompt. The [Setup](#setup) and [Usage](#usage) sections below
+cover every step and option.
+
+## Project layout
 
 | File | Responsibility |
 |---|---|
@@ -26,8 +73,6 @@ keeps the loop in plain sight so you can read it, break it, and change it:
 | [`notebooks/`](notebooks) | The local LoRA fine-tune, merge, GGUF export and Ollama registration. |
 | [`scripts/`](scripts) | Dataset collection, the CPU training smoke test, and the notebook generator. |
 | [`tests/`](tests) | pytest suite — tools, parser, logger, the loop and the exporter, all without a model. |
-
----
 
 ## How the loop works
 
@@ -74,8 +119,6 @@ Three details do most of the heavy lifting with small open-source models:
 **Memory:** only the question/answer pairs are carried between turns. The
 Thought/Action/Observation scratchpad is dropped once a question is answered, so
 the context window stays clean across a long session.
-
----
 
 ## Tools
 
@@ -149,8 +192,6 @@ TOOLS["reverse_text"] = Tool(
 `mypy` enforces the pairing: giving `run` a handler that does not accept
 `ReverseTextArgs` is a type error, not a runtime surprise.
 
----
-
 ## The filesystem boundary
 
 `read_file`, `list_directory` and `search_text` work inside one **workspace**
@@ -209,8 +250,6 @@ Line endings are normalised on read, so the same file produces the same
 Observation on Windows and on Linux rather than baking the collection platform
 into the dataset.
 
----
-
 ## Setup
 
 Supported platforms are Windows and Linux. CI runs the test suite on both with
@@ -220,10 +259,7 @@ macOS is not supported or tested.
 
 ### 1. Get the source
 
-```bash
-git clone https://github.com/mntoyg/OmniAgent.git
-cd OmniAgent
-```
+Clone the repository as shown in the [Quick start](#quick-start) and change into the new folder.
 
 ### 2. Install and start Ollama
 
@@ -281,8 +317,6 @@ run `scripts/smoke_train.py` locally, not to run the agent:
 ```bash
 pip install -e ".[training]"
 ```
-
----
 
 ## Usage
 
@@ -363,8 +397,6 @@ variable; see [Settings](#settings) for the precedence.
 
 `/help` · `/tools` · `/tool <name> [input]` · `/reset` · `/quit`
 
----
-
 ## Settings
 
 Every setting has one home and one precedence, and the agent will tell you
@@ -420,8 +452,6 @@ list of the settings that do exist, and so is an unknown `--profile`, an
 out-of-range value (naming the layer that supplied it) and an invalid log
 level. `api_key` is never printed back.
 
----
-
 ## Example session
 
 ```
@@ -449,8 +479,6 @@ $ python main.py --model qwen2.5-coder:7b --ask "What is 15% of 2400, then add t
 OmniAgent: 15% of 2400 plus the square root of 169 is 373, and today is Tuesday,
 29 September 2026.
 ```
-
----
 
 ## When things go wrong
 
@@ -487,8 +515,6 @@ tool, or answer -- instead of handing back the same Observation again.
 | `timeout` | `180.0` | Per-request timeout in seconds. |
 | `task_timeout` | none | Seconds for one whole question. No model request starts after it, a retry backoff that would end after it is skipped, and the answer says the limit was reached. A tool call already running is not interrupted. |
 
----
-
 ## Diagnostics and privacy
 
 OmniAgent keeps diagnostics in memory and can stream structured diagnostics to
@@ -499,8 +525,6 @@ configuration validation with an actionable error. No shipped profile enables
 a file sink. Dataset collection from run logs is
 consequently unavailable; `scripts/collect_dataset.py --dry-run` can still
 preview its question bank.
-
----
 
 ## Known limitations
 
@@ -513,9 +537,61 @@ preview its question bank.
   Real-model use has been tried only on Windows with `qwen2.5-coder:7b`; macOS is not supported or
   tested. On a 4 GB laptop GPU, a question took roughly 10 to 30 seconds.
 
----
+## Tests
 
-## Dataset export
+Everything is covered by a pytest suite that needs no model running. A scripted
+fake client in [`tests/fakes.py`](tests/fakes.py) stands in for Ollama, so the
+loop's behaviour — the messages it sends, what it remembers between turns, how
+it handles a model that breaks format, where the step budget bites — is tested
+deterministically:
+
+```bash
+pytest
+```
+
+The same three gates run in development, and all three must be green:
+
+```bash
+ruff check . && mypy && pytest
+```
+
+`mypy` runs with `strict = true` over every module and the tests — see
+[`pyproject.toml`](pyproject.toml).
+
+## CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the same three gates
+on every push and pull request to `main` or `integration/canonical-20261122`: `ruff check .`, `mypy`, `pytest`, on
+Python 3.12.
+
+The training extras are deliberately not installed there — torch is gigabytes
+and no test needs it. That difference is itself a thing to get wrong, so the
+workflow was rehearsed locally in a throwaway virtualenv holding only
+`pip install -e ".[dev]"`, where all three gates pass.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `Cannot reach the local model server (endpoint: loopback)` | Ollama is not running. Start it with `ollama serve`. |
+| `Model '...' is not installed on this Ollama server` | `ollama pull <model>`, or pass `--model` with one from `ollama list`. |
+| The agent answers maths without calling `calculate` | Lower `--temperature`. Other models are not tested. |
+| Replies keep breaking the format | Other models are not tested; use the default `qwen2.5-coder:7b`. |
+| It stops after 8 steps | Raise `--max-steps`. |
+| A setting is not what you expected | `python main.py --print-config` names the layer each value came from. |
+
+## Requirements
+
+- Python 3.12+
+- Ollama, running locally
+- `openai` and `pydantic` — see [`pyproject.toml`](pyproject.toml)
+  (`requirements.txt` is kept as a mirror for `pip install -r`)
+
+## For maintainers
+
+The two workflows below are for people who work on OmniAgent's own training data. They are not needed to use the agent.
+
+### Dataset export
 
 This workflow is for maintainers and is not needed to use the agent.
 
@@ -556,7 +632,7 @@ Final Answer: ..."}
 ]}
 ```
 
-### What is deliberately left out
+#### What is deliberately left out
 
 Training on a turn where the model broke format teaches it to break format, so
 the exporter is strict by default:
@@ -579,9 +655,7 @@ sent it — a dropped turn still counts as history for the turns after it.
 Because of this, the log schema *is* the training data format. Changing an
 event's fields changes the dataset.
 
----
-
-## Fine-tuning on your own runs
+### Fine-tuning on your own runs
 
 This workflow is for maintainers and is not needed to use the agent.
 
@@ -589,7 +663,7 @@ The loop uses the Thought/Action/Observation format. Fine-tuning workflows that
 depend on persistent OmniAgent run logs are currently disabled by the privacy
 policy.
 
-### Collecting runs
+#### Collecting runs
 
 Transcript capture and persistent operational logs are disabled by the privacy
 policy, so `scripts/collect_dataset.py` refuses to start model preflight or a
@@ -597,7 +671,7 @@ collection run. Use `--dry-run` to inspect the question bank. Explicit dataset
 artifacts remain supported when supplied to `export_dataset.py` or
 `validate_dataset.py`; those tools do not enable transcript capture.
 
-### Validate before you train
+#### Validate before you train
 
 ```bash
 python validate_dataset.py data/dataset.jsonl
@@ -618,7 +692,7 @@ model trained on a leaked key will reproduce it, so this is an error rather
 than a warning. Too few examples, duplicates and a dataset with no tool use are
 warnings: your call.
 
-### The notebook
+#### The notebook
 
 [`notebooks/train_omniagent_lora.ipynb`](notebooks/train_omniagent_lora.ipynb)
 runs locally — open it in VS Code, pick this project's `.venv` as the kernel, and
@@ -642,7 +716,7 @@ which is Apache-2.0. The 3B of the same family is released under a different,
 more restrictive licence. Read the model card of whatever you put in
 `BASE_MODEL` before you train, not after.
 
-### Promotion gate
+#### Promotion gate
 
 Promotion runs the held-out evaluator against the exact run artifact by
 staging its GGUF under a temporary Ollama tag, running the holdout suite, and
@@ -659,7 +733,7 @@ Promotion refuses evaluation failures, failed temporary-tag cleanup, errored
 scores, and below-floor scores. The `correct` floor remains 12 and
 `checkable` must be nonzero.
 
-### What is actually verified
+#### What is actually verified
 
 Running the notebook needs a GPU, a 3 GB download and a quarter of an hour, so
 the test suite checks what it can in milliseconds and the rest was checked by
@@ -678,71 +752,34 @@ running it:
 python scripts/smoke_train.py
 ```
 
-### Model distribution
+#### Model distribution
 
 No fine-tuned model is distributed with OmniAgent. The pipeline description
 above is for maintainers who want to work on their own run data.
 
----
+## Documentation
 
-## Tests
-
-Everything is covered by a pytest suite that needs no model running. A scripted
-fake client in [`tests/fakes.py`](tests/fakes.py) stands in for Ollama, so the
-loop's behaviour — the messages it sends, what it remembers between turns, how
-it handles a model that breaks format, where the step budget bites — is tested
-deterministically:
-
-```bash
-pytest
-```
-
-The same three gates run in development, and all three must be green:
-
-```bash
-ruff check . && mypy && pytest
-```
-
-`mypy` runs with `strict = true` over every module and the tests — see
-[`pyproject.toml`](pyproject.toml).
-
----
-
-## CI
-
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the same three gates
-on every push and pull request to `main` or `integration/canonical-20261122`: `ruff check .`, `mypy`, `pytest`, on
-Python 3.12.
-
-The training extras are deliberately not installed there — torch is gigabytes
-and no test needs it. That difference is itself a thing to get wrong, so the
-workflow was rehearsed locally in a throwaway virtualenv holding only
-`pip install -e ".[dev]"`, where all three gates pass.
-
----
-
-## Troubleshooting
-
-| Symptom | Fix |
+| Document | What it covers |
 |---|---|
-| `Cannot reach the local model server (endpoint: loopback)` | Ollama is not running. Start it with `ollama serve`. |
-| `Model '...' is not installed on this Ollama server` | `ollama pull <model>`, or pass `--model` with one from `ollama list`. |
-| The agent answers maths without calling `calculate` | Lower `--temperature`. Other models are not tested. |
-| Replies keep breaking the format | Other models are not tested; use the default `qwen2.5-coder:7b`. |
-| It stops after 8 steps | Raise `--max-steps`. |
-| A setting is not what you expected | `python main.py --print-config` names the layer each value came from. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The core modules and a map of where everything else lives. |
+| [API.md](API.md) | The CLI and the registered tools. A stable Python import API is not promised. |
+| [PRD.md](PRD.md) | What the first-use MVP includes and leaves out. |
+| [CHANGELOG.md](CHANGELOG.md) | What changed, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) form. |
+| [docs/architecture/](docs/architecture/README.md) | Architecture decisions and system documents. |
+| [Agentic contract](docs/architecture/security/agentic-mvp-contract-2026-11-03.md) | The frozen MVP boundary. Where another document disagrees with it, the contract wins. |
+| [Threat model](docs/architecture/security/threat-model-2026-11-02-the-search-boundary.md) | The search boundary and what the sandbox does and does not stop. |
+| [Dataset bundles](docs/dataset-bundles.md) | The format of a published dataset bundle. |
 
----
+## Contributing
 
-## Requirements
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up, which three gates a change must
+pass, and what a good change looks like. Branch from `integration/canonical-20261122` and open a pull request against
+it. Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). Rules for AI assistants that work in this
+repository are in [AGENTS.md](AGENTS.md).
 
-- Python 3.12+
-- Ollama, running locally
-- `openai` and `pydantic` — see [`pyproject.toml`](pyproject.toml)
-  (`requirements.txt` is kept as a mirror for `pip install -r`)
-
-**Contributing and security:** see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+To report a vulnerability, follow [SECURITY.md](SECURITY.md) and do not open a public issue.
 
 ## License
 
-MIT.
+[MIT](LICENSE). The source is published at [mntoyg/OmniAgent](https://github.com/mntoyg/OmniAgent) and at
+[OmniBase-Official/OmniAgent](https://github.com/OmniBase-Official/OmniAgent).
