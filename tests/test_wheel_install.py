@@ -37,6 +37,12 @@ _PRIVATE_MEMBER_DIRECTORIES = {
     "scripts",
     "tests",
 }
+# Directories the real source distribution may ship although the wheel must not.
+# setuptools adds `tests/` to an sdist by default, and nothing has decided that this is wrong,
+# so it is named here instead of left unseen. Remove `tests` from this set and
+# test_real_sdist_ships_no_private_members_beyond_the_allowed_ones goes red; a MANIFEST.in
+# line `prune tests` keeps it green.
+_SDIST_ALLOWED_DIRECTORIES = frozenset({"tests"})
 
 
 def _project_metadata() -> dict[str, Any]:
@@ -101,13 +107,15 @@ def _build_wheel(source: Path, output: Path) -> Path:
     return next(output.glob("omniagent-*.whl"))
 
 
-def _contains_private_member(member: str) -> bool:
+def _contains_private_member(
+    member: str, allowed_directories: frozenset[str] = frozenset()
+) -> bool:
     parts = PurePosixPath(member).parts
     lowered_parts = {part.lower() for part in parts}
     basenames = {PurePosixPath(part).name.lower() for part in parts}
     return bool(
         basenames & _PRIVATE_MEMBER_NAMES
-        or lowered_parts & _PRIVATE_MEMBER_DIRECTORIES
+        or lowered_parts & (_PRIVATE_MEMBER_DIRECTORIES - allowed_directories)
         or any(part.startswith(".env.") for part in basenames)
     )
 
@@ -215,13 +223,55 @@ def _assert_wheel_contents(wheel: Path, modules: list[str]) -> None:
     assert not any(_contains_private_member(member) for member in wheel_members)
 
 
-def _assert_sdist_contents(sdist: Path, modules: list[str]) -> None:
+def _sdist_members(sdist: Path) -> list[str]:
     with tarfile.open(sdist, mode="r:gz") as archive:
-        sdist_members = [member.name for member in archive.getmembers() if member.isfile()]
+        return [member.name for member in archive.getmembers() if member.isfile()]
+
+
+def _assert_sdist_contents(sdist: Path, modules: list[str]) -> None:
+    sdist_members = _sdist_members(sdist)
     sdist_basenames = {PurePosixPath(member).name for member in sdist_members}
     assert {f"{module}.py" for module in modules} <= sdist_basenames
     assert {"pyproject.toml", "README.md", "LICENSE"} <= sdist_basenames
     assert not any(_contains_private_member(member) for member in sdist_members)
+
+
+def _copy_repository_files(source: Path) -> list[str]:
+    """Copy the files git lists for the repository (tracked, or untracked and not ignored).
+
+    This is the tree a clean checkout builds from, including `tests/` and any `MANIFEST.in`,
+    and it keeps the build from writing an egg-info folder into the repository.
+    """
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is unavailable, so the repository file list cannot be read")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
+    listing = subprocess.run(  # noqa: S603 - fixed read-only git command on the repository
+        [git, "-C", str(REPO_ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        env=environment,
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    if listing.returncode != 0:
+        pytest.skip("the repository is not a git checkout, so its file list cannot be read")
+    source.mkdir()
+    copied: list[str] = []
+    for raw in listing.stdout.split(b"\0"):
+        if not raw:
+            continue
+        relative = PurePosixPath(raw.decode("utf-8", errors="replace"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        origin = REPO_ROOT.joinpath(*relative.parts)
+        if not origin.is_file():
+            continue
+        target = source.joinpath(*relative.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(origin, target)
+        copied.append(relative.as_posix())
+    return copied
 
 
 def _assert_installed_exporter(wheel_install: Path, runner_dir: Path) -> None:
@@ -299,6 +349,9 @@ def test_wheel_and_sdist_are_clean_installable_artifacts(tmp_path: Path) -> None
     if importlib.util.find_spec("setuptools") is None:
         pytest.skip("setuptools build tools are unavailable in this environment")
 
+    # This tree is synthetic: it proves that private root-level files lying next to the project
+    # are not picked up. It has no `tests/` and no MANIFEST.in, so it cannot see either; the real
+    # file list is checked by test_real_sdist_ships_no_private_members_beyond_the_allowed_ones.
     source = tmp_path / "source"
     project, modules = _copy_build_inputs(source)
     wheel = _build_wheel(source, tmp_path / "wheel")
@@ -327,3 +380,20 @@ def test_wheel_and_sdist_are_clean_installable_artifacts(tmp_path: Path) -> None
         assert "usage: omniagent" in command_result.stdout
         installed_dirs[kind] = install_dir
     _assert_installed_exporter(installed_dirs["wheel"], runner_dir)
+
+
+def test_real_sdist_ships_no_private_members_beyond_the_allowed_ones(tmp_path: Path) -> None:
+    if importlib.util.find_spec("setuptools") is None:
+        pytest.skip("setuptools build tools are unavailable in this environment")
+
+    source = tmp_path / "source"
+    copied = _copy_repository_files(source)
+    assert {"pyproject.toml", "agent.py", "tests/test_wheel_install.py"} <= set(copied)
+    sdist = _build_sdist(source, tmp_path / "sdist")
+
+    members = _sdist_members(sdist)
+    assert any(PurePosixPath(member).name == "agent.py" for member in members)
+    private = [
+        member for member in members if _contains_private_member(member, _SDIST_ALLOWED_DIRECTORIES)
+    ]
+    assert not private, f"private members in the real sdist (first 20): {private[:20]}"
