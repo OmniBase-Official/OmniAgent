@@ -154,6 +154,81 @@ def test_a_dry_run_says_what_it_would_refuse(
 
 
 # --------------------------------------------------------------------------- #
+# one damaged file must not stop the script for every other run
+# --------------------------------------------------------------------------- #
+
+
+def damage_manifest(run: Path, **changes: object) -> None:
+    manifest = json.loads((run / "manifest.json").read_text(encoding="ascii"))
+    manifest.update(changes)
+    (run / "manifest.json").write_text(json.dumps(manifest), encoding="ascii")
+
+
+def damage_lines(run: Path, line: dict[str, object]) -> None:
+    with (run / "trials.jsonl").open("ab") as handle:
+        handle.write((json.dumps(line) + "\n").encode("ascii"))
+
+
+WITHHELD = {
+    "record_type": "withheld_trial",
+    "task_id": "task-a",
+    "variant": "v1",
+    "repeat": 2,
+    "reason": "model_drift",
+    "execution_status": None,
+    "tools_within_allowlist": None,
+}
+
+DAMAGE = {
+    "february-30": lambda run: damage_manifest(run, started_at="2026-02-30T00:00:00Z"),
+    "year-9999": lambda run: damage_manifest(run, started_at="9999-12-31T23:59:59Z"),
+    "reason-list": lambda run: damage_lines(run, {**WITHHELD, "reason": []}),
+    "status-list": lambda run: damage_lines(run, {**WITHHELD, "execution_status": []}),
+    "eval-status-list": lambda run: damage_lines(run, evaluation_line(execution_status=[])),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DAMAGE))
+def test_one_damaged_run_does_not_stop_the_list_or_the_other_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    repo = make_repo(tmp_path)
+    good, bad = two_runs(repo)
+    DAMAGE[case](bad)
+
+    assert run_script(repo, "list") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(good.name)
+    assert LIST_LINE.fullmatch(lines[1])
+    assert lines[1].startswith(bad.name)
+    assert "state=unreadable" in lines[1] or "complete=unknown" in lines[1]
+    assert lines[-1] == "runs=2 expired=1"
+
+    assert run_script(repo, "delete", "--run", good.name, "--apply") == 0
+    assert gone(good)
+    assert bad.exists()
+
+
+@pytest.mark.parametrize("case", sorted(DAMAGE))
+def test_one_damaged_run_does_not_stop_the_expired_delete_or_a_new_run(
+    tmp_path: Path, case: str
+) -> None:
+    repo = make_repo(tmp_path)
+    good, bad = two_runs(repo)
+    DAMAGE[case](bad)
+
+    assert run_script(repo, "delete", "--expired", "--apply") == 0
+    assert gone(good)
+    RunRecorder(
+        records_root(repo),
+        observer_kind="fake",
+        repository=repo,
+        clock=Clock(START + 95 * DAY),
+        entropy=Entropy(9),
+    ).begin(plan())
+
+
+# --------------------------------------------------------------------------- #
 # deleting
 # --------------------------------------------------------------------------- #
 

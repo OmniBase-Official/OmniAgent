@@ -374,7 +374,11 @@ def _stamp(moment: datetime) -> str:
 
 
 def _parse_stamp(text: str) -> datetime:
-    return datetime.strptime(text, _STAMP_FORMAT).replace(tzinfo=UTC)
+    """A stamp as a time. One that looks right and is not a date (30 February) is a schema error."""
+    try:
+        return datetime.strptime(text, _STAMP_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        raise _schema_error() from None
 
 
 def _exact_keys(value: object, keys: frozenset[str]) -> dict[str, object]:
@@ -433,7 +437,11 @@ def check_manifest(value: object) -> dict[str, object]:
         raise _schema_error()
     # The retention date is the start plus the retention days, whatever the file says.
     started = _parse_stamp(str(manifest["started_at"]))
-    if manifest["retain_until"] != _stamp(started + timedelta(days=RETENTION_DAYS)):
+    try:
+        due = _stamp(started + timedelta(days=RETENTION_DAYS))
+    except OverflowError:
+        raise _schema_error() from None
+    if manifest["retain_until"] != due:
         raise _schema_error()
     if not str(manifest["run_id"]).startswith(started.strftime(_RUN_ID_FORMAT)):
         raise _schema_error()
@@ -457,8 +465,12 @@ def check_evaluation_trial(value: object) -> dict[str, object]:
     """Return ``value`` if it is exactly an accepted trial, else raise ``RecordSchemaError``."""
     line = _exact_keys(value, EVALUATION_TRIAL_KEYS)
     _shallow_values(line)
-    if line["record_type"] != "evaluation_trial" or line["execution_status"] not in (
-        EXECUTION_STATUSES
+    status = line["execution_status"]
+    # A list or a dict has no place in a set lookup: it would raise TypeError, not refuse.
+    if (
+        line["record_type"] != "evaluation_trial"
+        or type(status) is not str
+        or status not in EXECUTION_STATUSES
     ):
         raise _schema_error()
     _check_hash_list(line["answer_sha256"], 1, _MAX_ANSWER_HASHES)
@@ -501,6 +513,7 @@ def check_withheld_trial(value: object) -> dict[str, object]:
     allowed = line["tools_within_allowlist"]
     if (
         line["record_type"] != "withheld_trial"
+        or type(line["reason"]) is not str
         or line["reason"] not in WITHHELD_REASONS
         or not (status is None or (type(status) is str and status in EXECUTION_STATUSES))
         or not (allowed is None or type(allowed) is bool)

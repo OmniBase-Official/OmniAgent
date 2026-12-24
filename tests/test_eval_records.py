@@ -43,7 +43,10 @@ from eval_records import (
     RecordWriteError,
     RootRefusedError,
     RunRecorder,
+    check_evaluation_trial,
+    check_manifest,
     check_records_root,
+    check_withheld_trial,
     is_plain_value,
     main_checkout,
     read_run,
@@ -807,6 +810,56 @@ def test_an_unknown_line_type_is_not_read(tmp_path: Path) -> None:
 
     with pytest.raises(RecordReadError, match="trial line"):
         read_run(run)
+
+
+@pytest.mark.parametrize(
+    "started_at",
+    [
+        "2026-02-30T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "0000-01-01T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+    ],
+    ids=["30-february", "year-9999", "year-0", "month-13"],
+)
+def test_a_start_time_that_is_not_a_date_is_a_schema_error_and_not_a_crash(
+    tmp_path: Path, started_at: str
+) -> None:
+    repo = make_repo(tmp_path)
+    recorder = started_run(repo)
+    run = recorder.run_directory
+    assert run is not None
+    manifest = json.loads((run / "manifest.json").read_text(encoding="ascii"))
+    manifest["started_at"] = started_at
+
+    with pytest.raises(RecordSchemaError):
+        check_manifest(manifest)
+    (run / "manifest.json").write_text(json.dumps(manifest), encoding="ascii")
+    with pytest.raises(RecordReadError):
+        read_run(run)
+
+
+@pytest.mark.parametrize(
+    "bad", [[], {}, ["completed"], 3], ids=["list", "dict", "list-of-ok", "int"]
+)
+def test_a_status_that_cannot_be_looked_up_is_a_schema_error_in_every_line_type(
+    bad: object,
+) -> None:
+    with pytest.raises(RecordSchemaError):
+        check_evaluation_trial(evaluation_line(execution_status=bad))
+    withheld = {
+        "record_type": "withheld_trial",
+        "task_id": "task-a",
+        "variant": "v1",
+        "repeat": 1,
+        "reason": "model_drift",
+        "execution_status": bad,
+        "tools_within_allowlist": True,
+    }
+    with pytest.raises(RecordSchemaError):
+        check_withheld_trial(withheld)
+    with pytest.raises(RecordSchemaError):
+        check_withheld_trial({**withheld, "execution_status": None, "reason": bad})
 
 
 def test_a_manifest_with_an_extra_key_is_not_read(tmp_path: Path) -> None:
