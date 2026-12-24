@@ -1397,3 +1397,37 @@ The register commit for ruling 164 and this section is local, not pushed.
 
 **State (MEASURED 2026-12-24):** integration and the main checkout are at `f55a0f7` on both remotes. `main` is unchanged, there is no eval lock, and the `export_dataset.py` line is untouched. **SAE findings on the evaluation harness:** the four Lows of slice 5 and slice 6's I3 and I4 are closed. I1 (a deliberate `.gitignore` rule naming the probe), I2 (a staged but uncommitted `.gitignore`) and I5 (a docs hint) remain optional.
 **Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where the future runner handles `ExpiredRunsError`. Clean-up also covers the merged branch `se/records-i3-i4`.
+
+**Rulings 211-214 (2026-12-24, PM 07 chat):** **211** "I select extend the canary test": SE extends the end-to-end canary tests to the paths the first test did not cover. **212** "Push + PR". **213** "Merge เมื่อผ่าน". **214** "บันทึก + Push" (this entry).
+
+**Canary extension merged (integration `d71be24`).** SE 06 committed `d71be24` on `se/canary-e2e-2`, cut from `f55a0f7`. It adds one new file, `tests/test_canary_paths.py` (+765 lines). It changes no production code, and `tests/test_canary_end_to_end.py` is unchanged. Coverage it adds:
+- **Model failure paths that log with `exc_info`.** They use the real `openai` 2.20.0 exception types that `agent.py` catches. Cases: preflight unreachable, preflight HTTP 500, unreachable during a run (3 attempts), timeout, a 503 followed by an answer, a 503 every time, a 404, and Ctrl-C. Canaries are placed in the exception message, the response body, a header, and `__cause__`.
+- **The REPL through stdin:** 7 turns covering an error, `/tool`, cancel, `/reset` and `/exit`.
+- **`--tool` mode:** 4 cases.
+- **The exporter:** run on synthetic input. By design the dataset carries the replayed fields. Fields the exporter does not read, a failed turn in the default run, the sidecar, stdout and stderr must all carry nothing.
+- **New forms:** hex, percent-encoding, base64 and base64url at three alignments each, and a canary broken across lines. 650 SHA-256 digests raise no false alarm.
+
+No leak found (REPORTED by SE 06, with 28 planted leaks red).
+
+**PM MEASURED at `d71be24`:**
+- Scope: one file. ruff clean. mypy clean on win32 and linux (84 files).
+- The new file passed 5 runs in a row. Full pytest: 2585 passed, 8 skipped (236 s).
+- Read in the code: `obs.event` accepts `exc_info` but always passes `exc_info=None` to the logger (`observability.py:340`, `:354`). A traceback never reaches a log by design.
+- Three leaks planted independently, each restored by hash:
+  - Keeping `exc_info` on the record: red as `log-records/CAUSE/...` and `log-records/ERRORTEXT/...`.
+  - Exception text appended to the preflight error: red as `stdout/ERRORTEXT/...`.
+  - The exporter echoing an example to stdout: red as `stdout/ANSWER/...` and `stdout/SYSTEMPROMPT/...`.
+- Counts-only sealed scan: 0, while the control branch still hit.
+
+**Push and merge.**
+- The branch went to both remotes. The hook ran the full gates on origin (pytest 2585 passed). On organization it said "nothing new to review".
+- PRs mntoyg #33 and organization #44: 5 checks passed on both.
+- Integration `f55a0f7`→`d71be24` on `origin`, then `organization`. The hook's full gates passed both times (pytest 2585 passed). Full output is in `.scratch/pm-probe/merge-canary2-*.log`. `ls-remote` was equal on both.
+- `ff_guard` silent. Main checkout fast-forwarded. PRs #33 and #44 MERGED.
+- Post-merge CI: origin success. On organization, push CI was still running when this entry was written. The previous merge (`f55a0f7`) has since succeeded on organization.
+
+**State (MEASURED 2026-12-24):** integration and main checkout at `d71be24` on both remotes; `main` unchanged; no eval lock; the `export_dataset.py` line untouched. Contract section 5 item 4 (canary tests) now has end-to-end coverage of the main loop, the error paths, the REPL, `--tool`, the exporter and the cohort records. Not covered: hashed, translated or paraphrased copies, and writes outside `tmp_path`.
+
+**Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where `ExpiredRunsError` is handled.
+
+**Clean-up:** the merged branch `se/canary-e2e-2` has been added to the list.
