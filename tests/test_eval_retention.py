@@ -101,7 +101,7 @@ def gone(path: Path) -> bool:
 
 LIST_LINE = re.compile(
     r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} age_days=[0-9]+ expired=(yes|no) "
-    r"complete=(yes|no|unknown) state=(ok|unsafe|unreadable)\Z"
+    r"complete=(yes|no|unknown) state=(ok|unsafe|unreadable|future)\Z"
 )
 
 
@@ -278,6 +278,51 @@ def test_apply_deletes_the_expired_run_checks_it_and_logs_it(
             "verified_absent": True,
         }
     ]
+
+
+def test_a_future_dated_run_is_listed_with_its_own_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path)
+    ahead = make_run(repo, START + 30 * DAY, 1)
+    stray = ahead.parent / "20260301T000000Z-0000000a"
+    stray.mkdir()
+
+    code = run_script(repo, "list", now=START)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert f"{ahead.name} age_days=0 expired=no complete=yes state=future" in lines
+    assert f"{stray.name} age_days=0 expired=no complete=unknown state=future" in lines
+    assert all(LIST_LINE.fullmatch(line) for line in lines[:2])
+
+
+def test_a_future_dated_run_is_never_deleted_by_the_expired_delete(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A wrong clock must not destroy a valid run, and the dry run says there is nothing to do."""
+    repo = make_repo(tmp_path)
+    ahead = make_run(repo, START + 30 * DAY, 1)
+    before = snapshot(records_root(repo))
+
+    code = run_script(repo, "delete", "--expired", "--apply", now=START)
+
+    assert code == 0
+    assert "nothing is past its retention date" in capsys.readouterr().out
+    assert snapshot(records_root(repo)) == before
+    assert ledger_lines(repo) == []
+    assert not gone(ahead)
+
+
+def test_the_owner_can_still_delete_a_future_dated_run_by_its_id(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    ahead = make_run(repo, START + 30 * DAY, 1)
+
+    code = run_script(repo, "delete", "--run", ahead.name, "--apply", now=START)
+
+    assert code == 0
+    assert gone(ahead)
+    assert ledger_lines(repo)[0]["reason"] == "owner_request"
 
 
 def test_the_owner_can_delete_a_run_that_is_not_yet_expired(tmp_path: Path) -> None:

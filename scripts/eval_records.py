@@ -188,6 +188,13 @@ _RUN_ID_FORMAT = "%Y%m%dT%H%M%SZ"
 _RUN_ID_STAMP_LENGTH = 16
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
+#: How far after ``now`` a run's start may be before the run counts as future-dated. Stamps
+#: have one-second resolution and a clock steps back by seconds (a time sync, a second
+#: process), so a run started this second, or a few seconds ago by a clock that has since
+#: stepped, is not future. A date that is wrong (a hand edit, a clock set ahead) is days or
+#: years away, never minutes. Five minutes sits far above the first and far below the second.
+FUTURE_TOLERANCE = timedelta(minutes=5)
+
 _MAX_REPEATS = 3
 _MAX_STEPS = 64
 _MAX_TIMEOUT_SECONDS = 3600.0
@@ -1052,6 +1059,10 @@ class RunEntry:
     readable: bool
     #: ``None`` when the run could not be read.
     complete: bool | None
+    #: Its start, from the manifest or the folder name, is later than ``now`` by more than
+    #: ``FUTURE_TOLERANCE``. Such a run is not expired and is never deleted automatically:
+    #: a wrong clock must not destroy a valid run. It still blocks a new run.
+    future: bool = False
 
 
 def _name_start(name: str) -> datetime:
@@ -1075,7 +1086,8 @@ def scan_runs(root: Path, now: datetime) -> tuple[RunEntry, ...]:
     Expiry comes from the manifest. A run whose manifest cannot be read is dated by
     its folder name instead, so it still blocks a new run and shows up for the owner.
     A run is expired at ``retain_until`` itself: that instant is the first it is no
-    longer retained.
+    longer retained. A run whose start is later than ``now`` (beyond the tolerance) is
+    ``future``, not expired.
     """
     try:
         names = sorted(entry.name for entry in os.scandir(root) if RUN_ID.fullmatch(entry.name))
@@ -1117,16 +1129,31 @@ def scan_runs(root: Path, now: datetime) -> tuple[RunEntry, ...]:
                 real_folder=real,
                 readable=manifest is not None,
                 complete=complete,
+                future=started > now + FUTURE_TOLERANCE,
             )
         )
     return tuple(entries)
 
 
 def refuse_expired(root: Path, now: datetime) -> None:
-    """Refuse a new run while any run on disk is past its retention date."""
-    expired = [entry for entry in scan_runs(root, now) if entry.expired]
+    """Refuse a new run while any run on disk is past retention or dated in the future.
+
+    A future-dated run is not offered for deletion by ``--expired``; the message sends the
+    owner to the listing, because the clock or the folder is what needs checking.
+    """
+    entries = scan_runs(root, now)
+    expired = sum(1 for entry in entries if entry.expired)
+    future = sum(1 for entry in entries if entry.future)
+    problems: list[str] = []
     if expired:
-        raise ExpiredRunsError(
-            f"{len(expired)} run(s) are past retention; delete them first with: "
+        problems.append(
+            f"{expired} run(s) are past retention; delete them first with: "
             "python scripts/eval_retention.py --root <records folder> delete --expired --apply"
         )
+    if future:
+        problems.append(
+            f"{future} run(s) are dated after the current time; check the clock and the folder: "
+            "python scripts/eval_retention.py --root <records folder> list"
+        )
+    if problems:
+        raise ExpiredRunsError("; ".join(problems))

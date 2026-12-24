@@ -189,11 +189,14 @@ def _list(root: Path, now: datetime) -> int:
     entries = scan_runs(root, now)
     for entry in entries:
         age_days = max(0, int((now - entry.started).total_seconds() // _SECONDS_PER_DAY))
-        state = (
-            "ok"
-            if entry.real_folder and entry.readable
-            else ("unsafe" if not entry.real_folder else "unreadable")
-        )
+        # A future-dated run is named for what makes it blocked, ahead of "unreadable": it is
+        # not expired, so the owner has to see why it still stops a new run.
+        if not entry.real_folder:
+            state = "unsafe"
+        elif entry.future:
+            state = "future"
+        else:
+            state = "ok" if entry.readable else "unreadable"
         complete = "unknown" if entry.complete is None else ("yes" if entry.complete else "no")
         print(
             f"{entry.run_id} age_days={age_days} expired={'yes' if entry.expired else 'no'} "

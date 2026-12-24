@@ -1317,6 +1317,109 @@ def test_a_run_name_at_the_edge_of_the_calendar_is_listed_and_not_a_crash(
     assert entry.expired is expired
 
 
+FIVE_MINUTES = timedelta(minutes=5)
+
+
+@pytest.mark.parametrize(
+    ("now_before_start", "future"),
+    [
+        (timedelta(0), False),
+        (timedelta(seconds=1), False),
+        (FIVE_MINUTES, False),
+        (FIVE_MINUTES + timedelta(seconds=1), True),
+        (timedelta(days=1), True),
+    ],
+    ids=["same-second", "one-second-skew", "at-the-tolerance", "one-second-past-it", "a-day-ahead"],
+)
+def test_a_run_that_starts_after_now_is_future_unless_the_skew_is_small(
+    tmp_path: Path, now_before_start: timedelta, future: bool
+) -> None:
+    """The stamps have one-second resolution, and clocks step by seconds; a date is not a skew."""
+    repo = make_repo(tmp_path)
+    started_run(repo)
+
+    (entry,) = scan_runs(records_root(repo), START - now_before_start)
+
+    assert entry.future is future
+    assert entry.readable
+    assert entry.expired is False
+
+
+def test_a_future_dated_folder_with_no_manifest_is_future_and_not_expired(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    root = records_root(repo)
+    (root / "20260105T083015Z-0000000a").mkdir(parents=True)
+
+    (entry,) = scan_runs(root, START - timedelta(days=1))
+
+    assert (entry.future, entry.expired, entry.readable) == (True, False, False)
+
+
+@pytest.mark.parametrize(
+    ("name", "future"),
+    [
+        ("99991002T000000Z-0000000a", True),
+        ("99991231T000000Z-0000000a", False),
+        ("20260230T000000Z-0000000a", False),
+        ("00010101T000000Z-0000000a", False),
+    ],
+    ids=["last-day-that-fits", "overflows-when-dated", "not-a-date", "year-1"],
+)
+def test_a_name_that_cannot_be_dated_is_expired_not_future(
+    tmp_path: Path, name: str, future: bool
+) -> None:
+    """Only a name that really dates to a later time is future; the clamped ones stay expired."""
+    repo = make_repo(tmp_path)
+    (records_root(repo) / name).mkdir(parents=True)
+
+    (entry,) = scan_runs(records_root(repo), START)
+
+    assert entry.future is future
+    assert entry.expired is not future
+
+
+def test_a_new_run_is_refused_while_a_future_dated_one_is_on_disk(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    first = started_run(repo, Clock(START + timedelta(days=30)), Entropy(1))
+    later = make_recorder(repo, Clock(START), Entropy(2))
+
+    message = r"1 run\(s\) are dated after the current time"
+    with pytest.raises(ExpiredRunsError, match=message) as caught:
+        later.begin(plan())
+
+    assert "past retention" not in str(caught.value)
+    assert "--apply" not in str(caught.value)
+    assert first.run_id is not None
+    assert first.run_id not in str(caught.value)
+    assert len(scan_runs(records_root(repo), START)) == 1
+
+
+def test_one_message_counts_expired_and_future_runs_separately(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    started_run(repo, Clock(START - NINETY_DAYS), Entropy(1))
+    (records_root(repo) / "20260301T000000Z-0000000a").mkdir()
+
+    with pytest.raises(ExpiredRunsError) as caught:
+        make_recorder(repo, Clock(START), Entropy(3)).begin(plan())
+
+    assert "1 run(s) are past retention" in str(caught.value)
+    assert "1 run(s) are dated after the current time" in str(caught.value)
+
+
+def test_a_run_never_blocks_the_next_one_by_its_own_start_time(tmp_path: Path) -> None:
+    """The begin path: a manifest's own start, and a clock that steps back a second."""
+    repo = make_repo(tmp_path)
+    first = started_run(repo, Clock(START), Entropy(1))
+    (entry,) = scan_runs(records_root(repo), START)
+    assert entry.future is False
+
+    second = make_recorder(repo, Clock(START - timedelta(seconds=1)), Entropy(2))
+    second.begin(plan())
+
+    assert first.run_id != second.run_id
+    assert len(scan_runs(records_root(repo), START)) == 2
+
+
 def test_a_run_name_that_overflows_when_dated_counts_as_expired_and_blocks_a_new_run(
     tmp_path: Path,
 ) -> None:
