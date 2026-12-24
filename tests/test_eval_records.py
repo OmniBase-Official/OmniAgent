@@ -1200,6 +1200,43 @@ def test_a_run_with_no_readable_manifest_is_dated_by_its_name(tmp_path: Path) ->
     assert (entry.expired, entry.readable, entry.complete) == (True, False, None)
 
 
+@pytest.mark.parametrize(
+    ("name", "expired"),
+    [
+        ("99991231T000000Z-0000000a", True),
+        ("99991003T000000Z-0000000a", True),
+        ("99991002T000000Z-0000000a", False),
+        ("00010101T000000Z-0000000a", True),
+    ],
+    ids=["year-9999-end", "first-overflow-day", "last-day-that-fits", "year-1"],
+)
+def test_a_run_name_at_the_edge_of_the_calendar_is_listed_and_not_a_crash(
+    tmp_path: Path, name: str, expired: bool
+) -> None:
+    """A name that cannot be dated counts as expired; one that can is dated by its name."""
+    repo = make_repo(tmp_path)
+    root = records_root(repo)
+    (root / name).mkdir(parents=True)
+
+    (entry,) = scan_runs(root, START)
+
+    assert entry.run_id == name
+    assert (entry.readable, entry.real_folder) == (False, True)
+    assert entry.expired is expired
+
+
+def test_a_run_name_that_overflows_when_dated_counts_as_expired_and_blocks_a_new_run(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    (records_root(repo) / "99991231T000000Z-0000000a").mkdir(parents=True)
+
+    (entry,) = scan_runs(records_root(repo), START)
+    assert entry.expired
+    with pytest.raises(ExpiredRunsError, match="past retention"):
+        make_recorder(repo, Clock(), Entropy(2)).begin(plan())
+
+
 def test_a_run_name_that_is_not_a_date_counts_as_expired(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     root = records_root(repo)

@@ -188,6 +188,27 @@ DAMAGE = {
 }
 
 
+def test_a_folder_named_like_a_run_in_year_9999_does_not_stop_the_script(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path)
+    good, _ = two_runs(repo)
+    stray = good.parent / "99991231T000000Z-00000000"
+    stray.mkdir()
+
+    assert run_script(repo, "list") == 0
+    lines = capsys.readouterr().out.splitlines()
+    listed = next(line for line in lines if line.startswith(stray.name))
+    assert LIST_LINE.fullmatch(listed)
+    assert "state=unreadable" in listed
+
+    assert run_script(repo, "delete", "--run", good.name, "--apply") == 0
+    assert gone(good)
+    assert run_script(repo, "delete", "--expired", "--apply") == 1
+    assert "the owner decides" in capsys.readouterr().out
+    assert stray.exists()
+
+
 @pytest.mark.parametrize("case", sorted(DAMAGE))
 def test_one_damaged_run_does_not_stop_the_list_or_the_other_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str

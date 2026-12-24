@@ -1026,10 +1026,18 @@ class RunEntry:
 
 
 def _name_start(name: str) -> datetime:
+    """The start time a folder name claims, or the epoch if it cannot be dated.
+
+    A name is untrusted. One that is not a date (30 February) or whose retention date would
+    pass the end of the calendar (year 9999) is dated at the epoch, so it counts as expired:
+    it is listed for the owner and blocks a new run, and nothing raises.
+    """
     try:
-        return datetime.strptime(name[:_RUN_ID_STAMP_LENGTH], _RUN_ID_FORMAT).replace(tzinfo=UTC)
-    except ValueError:
+        start = datetime.strptime(name[:_RUN_ID_STAMP_LENGTH], _RUN_ID_FORMAT).replace(tzinfo=UTC)
+        _ = start + timedelta(days=RETENTION_DAYS)  # raises OverflowError past year 9999
+    except (ValueError, OverflowError):
         return _EPOCH
+    return start
 
 
 def scan_runs(root: Path, now: datetime) -> tuple[RunEntry, ...]:
