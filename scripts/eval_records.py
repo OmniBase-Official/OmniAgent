@@ -35,6 +35,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -253,6 +254,8 @@ def _git(repository: Path, *arguments: str) -> subprocess.CompletedProcess[str] 
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    # ``git replace`` makes a name stand for another object; what is tracked is what is stored.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         return subprocess.run(  # noqa: S603 - fixed argv, no shell, no caller text
             [git, "-C", str(repository), *arguments],
@@ -342,25 +345,58 @@ def _not_committed() -> RootRefusedError:
     return RootRefusedError("the repository's .gitignore is not committed as it stands")
 
 
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _object_id(repository: Path, *arguments: str) -> str | None:
+    """The object id a Git command prints, or ``None`` if it failed or printed anything else."""
+    done = _git(repository, *arguments)
+    if done is None or done.returncode != 0:
+        return None
+    text = done.stdout.strip()
+    return text if _OBJECT_ID.fullmatch(text) else None
+
+
 def _refuse_uncommitted_gitignore(repository: Path) -> None:
-    """Refuse unless ``.gitignore`` is the same in ``HEAD``, the index and the working copy.
+    """Refuse unless ``.gitignore`` is the same file in ``HEAD``, the index and the working copy.
 
     The rules are read from the working copy, but "tracked" only says the index lists the
     file. A rule that exists only in the working copy, or only in the index, protects nothing
     once that copy is reset or the commit is made without it. So the committed file must be the
     file the rules came from. This also refuses any unrelated uncommitted edit of ``.gitignore``
-    until it is committed or reverted, and a repository with no commit (the comparison with
-    ``HEAD`` fails, as it does for a ``.gitignore`` that ``HEAD`` lacks): a deliberate cost, since
-    a run is rare and the message says what to do. A CR before a line end is not a difference
-    (a checkout with Windows line endings against the stored file).
+    until it is committed or reverted, and a repository with no commit: a deliberate cost, since
+    a run is rare and the message says what to do.
+
+    The comparison is by object id, not by ``git diff``. A diff can be made to print nothing by
+    repository settings (``diff.external``, a ``textconv`` named in ``.gitattributes``) and does
+    not look at the working copy for a file the index marks ``assume-unchanged`` or
+    ``skip-worktree``; it also refreshes the index, which can run a hook. Here Git only names the
+    ``HEAD`` and index blobs, and the working copy is hashed from its bytes with no filter.
+    ``core.worktree`` could make Git read another folder's ``.gitignore`` than the one hashed
+    here, so the top level Git reports must be this repository. A line-ending difference alone
+    (a checkout with Windows line endings) is not a difference: the file is hashed as it is, with
+    LF and with CRLF line endings.
     """
-    for arguments in (
-        ("diff", "--ignore-cr-at-eol", "HEAD", "--", ".gitignore"),
-        ("diff", "--cached", "--ignore-cr-at-eol", "HEAD", "--", ".gitignore"),
-    ):
-        compared = _git(repository, *arguments)
-        if compared is None or compared.returncode != 0 or compared.stdout.strip():
+    head = _object_id(repository, "rev-parse", "--verify", "--quiet", "HEAD:.gitignore")
+    index = _object_id(repository, "rev-parse", "--verify", "--quiet", ":.gitignore")
+    if head is None or head != index:
+        raise _not_committed()
+    top = _git(repository, "rev-parse", "--show-toplevel")
+    path = repository / ".gitignore"
+    try:
+        if top is None or top.returncode != 0 or not Path(top.stdout.strip()).samefile(repository):
             raise _not_committed()
+        data = path.read_bytes()
+    except OSError:
+        raise _not_committed() from None
+    plain = data.replace(b"\r\n", b"\n")
+    with tempfile.TemporaryDirectory() as folder:
+        for number, content in enumerate(sorted({data, plain, plain.replace(b"\n", b"\r\n")})):
+            copy = Path(folder) / f"candidate-{number}"
+            copy.write_bytes(content)
+            if _object_id(repository, "hash-object", "--no-filters", "--", str(copy)) == head:
+                return
+    raise _not_committed()
 
 
 def _refuse_untracked_ignore(root: Path) -> None:

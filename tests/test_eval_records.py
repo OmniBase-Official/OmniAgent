@@ -354,6 +354,21 @@ def test_a_path_that_was_committed_and_then_left_the_index_is_still_refused(
         check_records_root(records_root(repo), repository=repo)
 
 
+def test_a_replacement_commit_cannot_hide_a_tracked_record_from_head(tmp_path: Path) -> None:
+    """``git replace`` swaps what ``HEAD`` names for another commit; the check must not follow."""
+    repo = make_repo(tmp_path, commit=True)
+    _track(repo, _RECORD_FILE, commit=True, keep=False)
+    parent = run_git(repo, "rev-parse", "HEAD~1").stdout.strip()
+    tree = run_git(repo, "rev-parse", "HEAD~1^{tree}").stdout.strip()
+    head = run_git(repo, "rev-parse", "HEAD").stdout.strip()
+    clean = run_git(repo, "commit-tree", tree, "-p", parent, "-m", "no record here").stdout.strip()
+    assert run_git(repo, "replace", head, clean).returncode == 0
+    assert run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.count("eval-runs") == 0
+
+    with pytest.raises(RootRefusedError, match="tracks a path"):
+        check_records_root(records_root(repo), repository=repo)
+
+
 def test_a_tracked_path_elsewhere_under_dot_scratch_does_not_refuse_the_root(
     tmp_path: Path,
 ) -> None:
@@ -471,16 +486,94 @@ def test_a_checkout_with_windows_line_endings_of_a_committed_rule_passes(tmp_pat
     assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
 
 
-@pytest.mark.parametrize("command", ["diff"])
-def test_a_git_that_cannot_compare_the_gitignore_is_a_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+def _edit_the_committed_gitignore_without_committing(repo: Path) -> None:
+    """Keep the rule and add an unrelated line, uncommitted: the check must refuse this."""
+    (repo / ".gitignore").write_text(GITIGNORE_WITH_THE_RULE + "*.log\n", encoding="utf-8")
+
+
+def _a_diff_driver_that_prints_nothing(repo: Path) -> None:
+    config = run_git(repo, "config", "diff.external", "true")
+    assert config.returncode == 0
+
+
+def _a_text_conversion_that_prints_nothing(repo: Path) -> None:
+    (repo / ".gitattributes").write_text(".gitignore diff=nothing\n", encoding="utf-8")
+    assert run_git(repo, "config", "diff.nothing.textconv", "true").returncode == 0
+    assert run_git(repo, "add", ".gitattributes").returncode == 0
+    assert run_git(repo, "commit", "-q", "-m", "attributes").returncode == 0
+
+
+def _a_clean_filter_that_prints_the_committed_text(repo: Path) -> None:
+    """Hashing the working copy through its filter would give the committed blob."""
+    (repo / ".gitattributes").write_text(".gitignore filter=fixed\n", encoding="utf-8")
+    command = "printf '/.scratch/\\n'"
+    assert run_git(repo, "config", "filter.fixed.clean", command).returncode == 0
+    assert run_git(repo, "add", ".gitattributes").returncode == 0
+    assert run_git(repo, "commit", "-q", "-m", "attributes").returncode == 0
+
+
+def _the_index_told_to_trust_the_committed_file(repo: Path) -> None:
+    assert run_git(repo, "update-index", "--assume-unchanged", ".gitignore").returncode == 0
+
+
+def _the_index_told_to_skip_the_working_copy(repo: Path) -> None:
+    assert run_git(repo, "update-index", "--skip-worktree", ".gitignore").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "steer",
+    [
+        _a_diff_driver_that_prints_nothing,
+        _a_text_conversion_that_prints_nothing,
+        _a_clean_filter_that_prints_the_committed_text,
+        _the_index_told_to_trust_the_committed_file,
+        _the_index_told_to_skip_the_working_copy,
+    ],
+    ids=["diff.external", "textconv", "clean-filter", "assume-unchanged", "skip-worktree"],
+)
+def test_repository_settings_cannot_make_an_uncommitted_gitignore_look_committed(
+    tmp_path: Path, steer: Callable[[Path], None]
+) -> None:
+    """Each setting blinds ``git diff`` to the edit; the check must not rely on what it prints."""
+    repo = make_repo(tmp_path)
+    steer(repo)
+    _edit_the_committed_gitignore_without_committing(repo)
+
+    with pytest.raises(RootRefusedError, match="not committed"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+def test_a_working_tree_redirected_elsewhere_is_refused(tmp_path: Path) -> None:
+    """``core.worktree`` makes Git read another folder's .gitignore than the repository's own."""
+    repo = make_repo(tmp_path, gitignore="*.pyc\n")
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / ".gitignore").write_text(GITIGNORE_WITH_THE_RULE, encoding="utf-8")
+    assert run_git(repo, "config", "core.worktree", str(decoy)).returncode == 0
+
+    with pytest.raises(RootRefusedError):
+        check_records_root(records_root(repo), repository=repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "marker"),
+    [
+        ("rev-parse", "HEAD:.gitignore"),
+        ("rev-parse", ":.gitignore"),
+        ("rev-parse", "--show-toplevel"),
+        ("hash-object", "--no-filters"),
+    ],
+    ids=["head-blob", "index-blob", "toplevel", "working-copy-blob"],
+)
+def test_a_git_that_cannot_identify_the_gitignore_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, marker: str
 ) -> None:
     repo = make_repo(tmp_path)
     real = eval_records._git
     muted: list[str] = []
 
     def mute(repository: Path, *arguments: str) -> object:
-        if arguments[0] == command:
+        if arguments[0] == command and marker in arguments:
             muted.append(command)
             return None
         return real(repository, *arguments)
