@@ -240,6 +240,98 @@ def test_an_untracked_gitignore_is_refused(tmp_path: Path) -> None:
         check_records_root(records_root(repo), repository=repo)
 
 
+def _track(repo: Path, relative: str, *, commit: bool = False, keep: bool = True) -> None:
+    """Force-add one file under the repository, as ``git add -f`` would; maybe commit it."""
+    target = repo / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n", encoding="utf-8")
+    assert run_git(repo, "add", "-f", "--", relative).returncode == 0
+    if commit:
+        assert run_git(repo, "commit", "-q", "-m", "fixture").returncode == 0
+    if not keep:
+        assert run_git(repo, "rm", "-q", "--cached", "--", relative).returncode == 0
+
+
+_RECORD_FILE = ".scratch/eval-runs/20260105T083015Z-0badc0de/trials.jsonl"
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        _RECORD_FILE,
+        ".scratch/eval-runs/deletions.jsonl",
+        ".scratch/eval-runs/notes.txt",
+        ".scratch/eval-runs/not-a-run/deep/file.bin",
+    ],
+    ids=["record-file", "ledger", "any-file-in-the-root", "any-file-below-the-root"],
+)
+def test_a_path_git_tracks_under_the_records_folder_is_refused(
+    tmp_path: Path, relative: str
+) -> None:
+    repo = make_repo(tmp_path)
+    _track(repo, relative)
+
+    with pytest.raises(RootRefusedError, match="tracks a path") as caught:
+        check_records_root(records_root(repo), repository=repo)
+
+    assert "trials" not in str(caught.value)
+    assert "20260105" not in str(caught.value)
+
+
+def test_a_path_that_was_committed_and_then_left_the_index_is_still_refused(
+    tmp_path: Path,
+) -> None:
+    """HEAD alone knows it: the index no longer lists the file."""
+    repo = make_repo(tmp_path, commit=True)
+    _track(repo, _RECORD_FILE, commit=True, keep=False)
+    assert run_git(repo, "ls-files", "--", ".scratch/eval-runs").stdout == ""
+
+    with pytest.raises(RootRefusedError, match="tracks a path"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+def test_a_tracked_path_elsewhere_under_dot_scratch_does_not_refuse_the_root(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    _track(repo, ".scratch/other/keep.txt")
+
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
+
+
+def test_a_repository_with_commits_and_nothing_tracked_under_the_root_passes(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path, commit=True)
+
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "marker"),
+    [("ls-files", ".scratch/eval-runs"), ("ls-tree", ".scratch/eval-runs"), ("rev-parse", "HEAD")],
+    ids=["index", "head", "head-exists"],
+)
+def test_a_git_that_cannot_say_what_it_tracks_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, marker: str
+) -> None:
+    repo = make_repo(tmp_path, commit=True)
+    real = eval_records._git
+    muted: list[str] = []
+
+    def mute(repository: Path, *arguments: str) -> object:
+        if arguments[0] == command and marker in arguments:
+            muted.append(command)
+            return None
+        return real(repository, *arguments)
+
+    monkeypatch.setattr(eval_records, "_git", mute)
+
+    with pytest.raises(RootRefusedError, match="tracks a path"):
+        check_records_root(records_root(repo), repository=repo)
+    assert muted
+
+
 def test_an_ignore_that_only_this_clone_has_is_refused(tmp_path: Path) -> None:
     repo = make_repo(tmp_path, gitignore=None)
     (repo / ".git" / "info" / "exclude").write_text("/.scratch/\n", encoding="utf-8")

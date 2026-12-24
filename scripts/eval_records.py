@@ -349,14 +349,42 @@ def _refuse_untracked_ignore(root: Path) -> None:
         raise RootRefusedError("the repository's .gitignore is not tracked")
 
 
+def _tracks_a_path() -> RootRefusedError:
+    return RootRefusedError("Git tracks a path under the records folder")
+
+
+def _refuse_tracked_paths(root: Path) -> None:
+    """Refuse a root when Git tracks any path under it, in the index or in ``HEAD``.
+
+    ``check-ignore --no-index`` answers by the rules alone, so a record file that was added
+    earlier with ``git add -f`` would not be noticed and the next edit would stage it. The
+    question here is the plain one: does Git list anything under the folder. Git failing to
+    answer is a refusal, and the message names no path.
+    """
+    repository = root.parent.parent
+    folder = f"{ROOT_PARTS[0]}/{ROOT_PARTS[1]}"
+    staged = _git(repository, "ls-files", "--", folder)
+    if staged is None or staged.returncode != 0 or staged.stdout.strip():
+        raise _tracks_a_path()
+    # A repository with no commit has no HEAD to ask; any other failure is not an answer.
+    head = _git(repository, "rev-parse", "--verify", "--quiet", "HEAD")
+    if head is None or head.returncode not in (0, 1):
+        raise _tracks_a_path()
+    if head.returncode == 0:
+        committed = _git(repository, "ls-tree", "-r", "--name-only", "HEAD", "--", folder)
+        if committed is None or committed.returncode != 0 or committed.stdout.strip():
+            raise _tracks_a_path()
+
+
 def check_records_root(root: Path, *, repository: Path = PROJECT) -> Path:
     """Return the canonical records folder, or refuse ``root``.
 
     Allowed: exactly ``<main checkout>/.scratch/eval-runs`` of the repository
     ``repository`` belongs to (a worktree's own ``.scratch`` is not it), given as an
     absolute local path with no ``..``; no existing component a link, junction or
-    reparse point; and the folder ignored by the tracked ``.gitignore`` so a stray
-    ``git add`` cannot stage it.
+    reparse point; the folder ignored by the tracked ``.gitignore`` so a stray
+    ``git add`` cannot stage it; and nothing under it tracked by Git, in the index or in
+    ``HEAD``, so a file added earlier with ``git add -f`` is not waved through.
 
     Not stopped: see the report of slice 5. A swap made after this check, another
     local account reading the folder, ``git clean -x`` removing it, and a caller who
@@ -372,6 +400,7 @@ def check_records_root(root: Path, *, repository: Path = PROJECT) -> Path:
         raise RootRefusedError("the records folder must be .scratch/eval-runs of the main checkout")
     refuse_links(wanted)
     _refuse_untracked_ignore(wanted)
+    _refuse_tracked_paths(wanted)
     return wanted
 
 
