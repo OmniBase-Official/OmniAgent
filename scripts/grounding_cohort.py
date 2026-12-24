@@ -36,7 +36,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "scripts"))
 
-from eval_records import Recorder, RecordWriteError, RunPlan, is_plain_value
+from eval_records import ExpiredRunsError, Recorder, RecordWriteError, RunPlan, is_plain_value
 from eval_workspace import FIXTURE_FILES, fixture_only_workspace, validate_fixture
 
 from agent import (
@@ -1676,7 +1676,9 @@ def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one l
 
     ``recorder`` has no default either, so a run cannot write nothing by forgetting
     to say where. Its manifest is written before the first request, and a manifest
-    that cannot be written means no request at all (``record_write_failed``). Each
+    that cannot be written means no request at all (``record_write_failed``); a run past its
+    retention date still on disk is not that: ``ExpiredRunsError`` is raised, its message naming
+    ``scripts/eval_retention.py``, because no run has started and the operator must act. Each
     trial writes a start line, then an accepted record or a ``withheld_trial``: a
     trial that ran but ended with a model, runtime or fixture change keeps its
     execution status there, so a policy violation is still counted. Ctrl-C or an
@@ -1718,6 +1720,10 @@ def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one l
                 endpoint=enforced_endpoint,
             ),
         )
+    except ExpiredRunsError:
+        # Not a failed write: nothing is wrong with the disk, and the message names what to run.
+        # No run exists yet and no request was sent, so the operator gets the refusal itself.
+        raise
     except RecordWriteError:
         return CohortResult(
             records=(),

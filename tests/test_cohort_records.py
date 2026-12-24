@@ -13,6 +13,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,8 @@ import pytest
 from openai import APIConnectionError
 
 from tests.fakes import FakeOpenAI
-from tests.records_support import Clock, Entropy, make_repo, records_root
+from tests.records_support import START, Clock, Entropy, make_repo, records_root
+from tests.records_support import plan as eval_records_plan
 from tests.test_grounding_cohort import (
     _answer_step,
     _fixed_model,
@@ -42,6 +44,7 @@ import grounding_cohort as cohort_module
 from eval_records import (
     EVALUATION_TRIAL_KEYS,
     EXECUTION_STATUSES,
+    ExpiredRunsError,
     RecordWriteError,
     RunPlan,
     RunRecorder,
@@ -273,6 +276,28 @@ def test_when_the_manifest_cannot_be_written_no_request_is_sent(error: Exception
     assert result.stopped_on == "record_write_failed"
     assert (result.records, result.started) == ((), 0)
     assert fake.completions.calls == []
+
+
+def test_an_expired_run_on_disk_reaches_the_operator_and_no_request_is_sent(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    old = _recorder(repo)
+    old.begin(eval_records_plan())
+    later = RunRecorder(
+        records_root(repo),
+        observer_kind="fake",
+        repository=repo,
+        clock=Clock(START + timedelta(days=90)),
+        entropy=Entropy(2),
+    )
+    fake = FakeOpenAI(replies=_grounded_script())
+
+    with pytest.raises(ExpiredRunsError, match=r"past retention.*eval_retention\.py"):
+        _run(later, fake)
+
+    assert fake.completions.calls == []
+    assert len(list(records_root(repo).iterdir())) == 1
 
 
 def test_a_real_recorder_that_cannot_write_the_manifest_sends_no_request(
