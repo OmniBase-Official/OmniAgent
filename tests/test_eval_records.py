@@ -213,6 +213,70 @@ def test_a_rule_set_that_leaves_a_record_file_unignored_is_refused(
         check_records_root(records_root(repo), repository=repo)
 
 
+def _put_a_run_on_disk(repo: Path) -> None:
+    """A run folder with the three record files, and the ledger, as a real run leaves them."""
+    run = records_root(repo) / "20260105T083015Z-0badc0de"
+    run.mkdir(parents=True)
+    for name in ("manifest.json", "trials.jsonl", "outcome.json"):
+        (run / name).write_text("x\n", encoding="utf-8")
+    (records_root(repo) / "deletions.jsonl").write_text("x\n", encoding="utf-8")
+
+
+def _files_git_would_stage(repo: Path) -> int:
+    """How many record files ``git add -A`` would add, by Git's own dry run."""
+    done = run_git(repo, "add", "-n", "-A", "--", ".scratch")
+    # Git exits 1 when every path it was given is ignored; that is the answer, not an error.
+    assert done.returncode in (0, 1)
+    return done.stdout.count("add '")
+
+
+FOLDER_ONLY_FOR_THE_PROBE = (
+    "/.scratch/eval-runs/20000101T000000Z-00000000/\n/.scratch/eval-runs/deletions.jsonl\n"
+)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        FOLDER_ONLY_FOR_THE_PROBE,
+        FOLDER_ONLY_FOR_THE_PROBE + "/.scratch/eval-runs/*/manifest.json\n",
+        "/.scratch/eval-runs/\n!/.scratch/eval-runs/\n",
+    ],
+    ids=["probe-folder-name-only", "probe-folder-name-and-manifest", "folder-reincluded"],
+)
+def test_a_rule_set_that_does_not_ignore_the_records_folder_is_refused_and_a_run_is_stageable(
+    tmp_path: Path, rules: str
+) -> None:
+    """Git's own dry run says a real run's files would be added, so the refusal is not a guess."""
+    repo = make_repo(tmp_path, gitignore=rules)
+    _put_a_run_on_disk(repo)
+
+    assert _files_git_would_stage(repo) > 0
+    with pytest.raises(RootRefusedError, match="not ignored"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        "/.scratch/\n",
+        "/.scratch/eval-runs/\n",
+        "/.scratch/eval-runs\n",
+        "/.scratch/eval-runs/\n!/.scratch/eval-runs/*/trials.jsonl\n",
+        "**/eval-runs/\n",
+    ],
+    ids=["scratch", "folder", "folder-no-slash", "file-reinclude-below-the-folder", "any-depth"],
+)
+def test_a_rule_set_that_ignores_the_records_folder_passes_and_nothing_is_stageable(
+    tmp_path: Path, rules: str
+) -> None:
+    repo = make_repo(tmp_path, gitignore=rules)
+    _put_a_run_on_disk(repo)
+
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
+    assert _files_git_would_stage(repo) == 0
+
+
 @pytest.mark.parametrize(
     ("command", "message"),
     [("check-ignore", "not ignored"), ("ls-files", "not tracked")],

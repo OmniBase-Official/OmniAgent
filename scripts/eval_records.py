@@ -319,8 +319,16 @@ def refuse_links(path: Path) -> None:
 
 #: A run-id-shaped folder that does not exist: only its name is put to Git.
 _PROBE_RUN = "20000101T000000Z-00000000"
-#: The files a run writes and the ledger the script appends to: every one must be ignored.
+#: The records folder itself, as a directory. Git cannot re-include anything below an excluded
+#: folder, so a rule that ignores the folder covers every run folder, whatever its name. A rule
+#: set that names only the probe folder's fixed name above would pass the file checks below and
+#: leave a real run stageable.
+_FOLDER = f"{ROOT_PARTS[0]}/{ROOT_PARTS[1]}/"
+#: The folder, then the files a run writes and the ledger the script appends to: every one must
+#: be ignored. The files are asked about as well because the folder path alone can match a rule
+#: that only covers its children (``/.scratch/eval-runs/*``), which a re-include then undoes.
 _RECORD_PATHS = (
+    _FOLDER,
     *(f".scratch/eval-runs/{_PROBE_RUN}/{name}" for name in RUN_FILES),
     f".scratch/eval-runs/{LEDGER_NAME}",
 )
@@ -331,11 +339,12 @@ def _not_ignored() -> RootRefusedError:
 
 
 def _refuse_untracked_ignore(root: Path) -> None:
-    """Refuse a root unless the tracked ``.gitignore`` ignores every file a run can write.
+    """Refuse a root unless the tracked ``.gitignore`` ignores the folder and its record files.
 
-    Git is asked about the real record names under a run-id-shaped folder, not about one
-    stand-in file. A path counts only if the rule that matched it comes from the repository's
-    own ``.gitignore`` and is not a ``!`` re-include, and that file must itself be tracked.
+    Git is asked about the folder itself and about the real record names under a run-id-shaped
+    folder, not about one stand-in file. A path counts only if the rule that matched it comes
+    from the repository's own ``.gitignore`` and is not a ``!`` re-include, and that file must
+    itself be tracked.
     """
     repository = root.parent.parent
     done = _git(repository, "check-ignore", "-v", "--no-index", "--", *_RECORD_PATHS)
