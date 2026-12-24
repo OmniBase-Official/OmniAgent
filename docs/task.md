@@ -1431,3 +1431,62 @@ No leak found (REPORTED by SE 06, with 28 planted leaks red).
 **Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where `ExpiredRunsError` is handled.
 
 **Clean-up:** the merged branch `se/canary-e2e-2` has been added to the list.
+
+**Rulings 215-222 (2026-12-24).** All were typed in the PM 07 chat unless noted.
+- **215** "I select SAE Info I1 + I2 + I5".
+- **216** "ให้ SE 06 แก้ก่อน": fix the `diff.external` gap before pushing.
+- **217** "Push + PR".
+- **218** "Merge เมื่อผ่าน": given for `180fa6f`. That commit failed Linux CI, so the condition was never met and nothing was merged.
+- **219** "ให้ SE 06 แก้": fix the three Linux CI failures.
+- **220** Typed in **SE 06's own chat**: "A. Yes, install and run (SE 06)", allowing a Linux virtualenv to be created in WSL at `.scratch/linux-venv`. PM confirmed it in SE 06's transcript file (the answer record is at 08:17 UTC).
+- **221** "Push" (`4e46963`), then "Merge เลย". PM asked again because the commit had changed since ruling 218.
+- **222** "บันทึก + Push" (this entry).
+
+**I1, I2 and I5 merged, together with two security fixes and a Linux fix (integration `4e46963`).** Five commits by SE 06 on `se/records-i1-i2-i5`, branched from `d71be24`. They touch only `scripts/eval_records.py`, `scripts/eval_retention.py` and tests.
+- **`15323be` (I1).** Git is also asked whether the folder `.scratch/eval-runs/` is ignored, by a non-`!` rule from the repository's own `.gitignore`. The per-file questions stay, because `/.scratch/eval-runs/*` plus a re-include covers the folder path but leaves runs stageable. A test tells the two checks apart, and `git add -n -A` confirmed the cases.
+- **`138cf03` (I2).** `.gitignore` must be committed exactly as it stands. A repository with no commit is refused. Deliberate cost: any uncommitted edit of `.gitignore` blocks a run.
+- **`3bd8d6b` (I5).** Operator hint in the retention docstring and the refusal texts: check with `list`, delete the three record files one by one, then the empty folder. Never delete a folder together with its contents, and never use a one-line shell command.
+- **`180fa6f` (security).**
+  - **[Low] found by PM while verifying, MEASURED.** With `diff.external` set to a no-op in the repository's own config, an uncommitted `.gitignore` passed the I2 check (`git diff` printed nothing). The actor is anyone who can write `.git/config`.
+  - SE 06 reproduced three more ways to blind the check: `textconv`, `assume-unchanged` and `skip-worktree`.
+  - SE 06 also reproduced a `git replace` bypass of the I3 tracked-path check.
+  - Fix: compare by object id. The HEAD blob must equal the index blob, and the working copy is hashed from its bytes, accepting the file as written, as LF, or as CRLF. `rev-parse --show-toplevel` must be this repository. `_git` sets `GIT_NO_REPLACE_OBJECTS=1`.
+- **`4e46963` (Linux).**
+  - **[Medium] Linux CI went red on PRs #34/#45 at `180fa6f`: 3 failed.**
+    - The CRLF test assumed Windows newlines: `write_text` writes LF on Linux, so `git commit` found nothing to commit.
+    - Two retention tests patch `os.unlink`. The new `tempfile.TemporaryDirectory` cleanup calls `os.unlink(..., dir_fd=...)` on Linux.
+  - SE 06 reproduced all three on Linux (WSL).
+  - Fix: no temporary folder at all. The blob id is computed in Python (`blob <size>\0` plus the bytes, SHA-1, or SHA-256 by id length), with a test against `git hash-object` for both formats and a SHA-256 repository test. The CRLF test now uses `--allow-empty` and asserts that HEAD holds 11 bytes.
+- **PM's mistakes.** I did not run Linux pytest before asking for the push. I rated the temporary folder only MINOR. Both were caught by Linux CI before the merge.
+- **SE 06's slip, reported by SE 06.** One `rm -rf` inside WSL's own `/tmp`, on a pytest folder it had just made. Nothing else was touched.
+
+**PM MEASURED (Windows), on `3bd8d6b`, `180fa6f` and `4e46963`:**
+- ruff and mypy clean on win32 and linux.
+- `eval_bank.py check` OK, pin unchanged.
+- Main checkout root accepted.
+- Full pytest: 2604, then 2614, then 2617 passed, 8 skipped.
+- PM's `diff.external` probe: accepted at `3bd8d6b`, refused at `180fa6f` and `4e46963`.
+- **15 independent mutations, all red on the aimed test and restored by hash:**
+  - 6 for I1/I2/I5: folder question, call, working-copy diff, index diff, CR flag, hint.
+  - 5 for the object-id fix: replace objects, HEAD vs index, top-level, line-ending variants, working copy not hashed.
+  - 4 for the Python hash: header without the NUL, always SHA-1, only the bytes as read, anything accepted.
+- Counts-only sealed scans of each range: 0, with the control branch still hitting.
+
+**Push and merge.**
+- `180fa6f` pushed (hook pytest 2614 passed). PRs mntoyg #34 / organization #45: Linux CI failed on both, so nothing was merged.
+- `4e46963` pushed to both remotes as a fast-forward. The hook ran the full gates on both pushes (pytest 2617 passed).
+- PR CI passed on both: **Linux 2608 passed, 17 skipped**; Windows 2617 passed.
+- Integration `d71be24`→`4e46963` on `origin`, then `organization`. Hook pytest 2617 passed on each push; full output is in `.scratch/pm-probe/merge-i1i2i5-*.log`. `ls-remote` equal on both remotes.
+- `ff_guard` silent, main checkout fast-forwarded, PRs #34 and #45 MERGED.
+- Post-merge CI succeeded on origin. On organization, push CI was still running when this entry was written. The previous merge (`d71be24`) has since succeeded on organization.
+
+**State (MEASURED 2026-12-24).**
+- Integration and the main checkout are at `4e46963` on both remotes. `main` is unchanged, there is no eval lock, and the `export_dataset.py` line is untouched.
+- **Every SAE item on the evaluation harness is closed:** slice 5's four Lows, and slice 6's I1–I5.
+- **New habit:** before asking to push, Linux CI is treated as the only real Linux pytest. Linux pytest can also be run under WSL with `.scratch/linux-venv`, which the owner approved in ruling 220.
+
+**Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where `ExpiredRunsError` is handled.
+
+**Clean-up, in addition to the earlier list:**
+- The merged branch `se/records-i1-i2-i5`.
+- SE 06's WSL folders under `.scratch`: `linux-venv`, `se-slice5-tmp-linux`, `old180`, and two logs.
