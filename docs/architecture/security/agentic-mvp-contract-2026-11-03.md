@@ -1,6 +1,6 @@
 # OmniAgent Agentic MVP and Evaluation Contract
 
-**Status: OWNER-APPROVED CONTRACT — 2026-11-03.** Core MVP security and evaluation policies below are frozen. Evaluation thresholds, retention duration, exact model digest, and execution preconditions remain open gates. This approval does not authorize a cohort, service startup, runtime change, commit, or push.
+**Status: OWNER-APPROVED CONTRACT — 2026-11-03.** Core MVP security and evaluation policies below are frozen. Evaluation thresholds, exact model digest, and execution preconditions remain open gates; the retention duration was set to 90 days by the amendment record of 2026-12-24 in section 6. This approval does not authorize a cohort, service startup, runtime change, commit, or push.
 
 - **Prepared:** 2026-11-03
 - **Source baseline:** `f37044dafa8de7d840b97da00fa8a055010b1be3` (`main`, also `origin/main` when checked)
@@ -153,8 +153,10 @@ Passing these gates reduces the stated risks; it does not prove prompt-injection
 | Evaluation | Synthetic-only, 36 exploratory trials per arm; ReAct arm first | Freeze task inventory, answer key, and exact rubric |
 | Acceptance threshold | No production threshold; 36-trial pilot is exploratory only | AI/ML to propose a threshold/reporting method before cohort; owner approves |
 | Final-answer retention | Score in memory; do not persist answer text by default | Any exception requires separate owner approval |
-| Retention/deletion | No persistent evaluation traces until a duration and deletion path are defined | SE to propose duration and deletion evidence |
+| Retention/deletion | Evaluation run records are kept 90 days from the run's start, only under `<main checkout>/.scratch/eval-runs`, ignored by the tracked `.gitignore`, never committed, never fed to training; expired runs are deleted with `scripts/eval_retention.py`, each delete logged in `deletions.jsonl` *(amended 2026-12-24, see the amendment record below)* | None for the duration and path; an unreadable run is deleted only by the owner |
 | Probe | One no-retry synthetic structured-call request after preconditions pass | Readiness and safety preconditions; no cohort authorization |
+
+**Amendment record, 2026-12-24 (owner-approved; PM rulings 178 and 200).** The "Retention/deletion" row of the table above originally read: *"No persistent evaluation traces until a duration and deletion path are defined"*, with the remaining gate *"SE to propose duration and deletion evidence"*. The status line at the top of this contract originally listed "retention duration" among the open gates. The owner set the retention to 90 days from a run's `started_at`, kept in the project at `<main checkout>/.scratch/eval-runs` (ruling 178; the proposal to keep records outside the repository was not used, and no repository rule was lifted). The deletion path is `scripts/eval_retention.py`: dry run by default, refused while `omniagent-eval.lock` exists, non-recursive, unreadable runs left for the owner, and one evidence line per delete in `deletions.jsonl` (run id, time, reason, files removed, manifest hash, verified absent). A new run is refused while an expired run remains on disk. Implementation: slice 5 (`ccd018a`) with the SAE Low fixes (`6b80b2b`); SAE 01 second reads: slice 5 APPROVE with four Low (all fixed), slice 6 APPROVE with five Info. Line 66 ("owner-defined deletion/retention period") and line 115 ("owner-approved retention/deletion period") are satisfied by this record and are not reworded. Final-answer text is still not persisted (the "Final-answer retention" row is unchanged). This amendment authorizes no probe, cohort, model run, commit or push.
 
 ## 7. Next sequence after review
 
