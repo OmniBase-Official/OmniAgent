@@ -1490,3 +1490,23 @@ No leak found (REPORTED by SE 06, with 28 planted leaks red).
 **Clean-up, in addition to the earlier list:**
 - The merged branch `se/records-i1-i2-i5`.
 - SE 06's WSL folders under `.scratch`: `linux-venv`, `se-slice5-tmp-linux`, `old180`, and two logs.
+
+**Ruling 223 (2026-12-24, PM 07 chat, "ก. omniagent-v2"): the evaluation model stays `omniagent-v2`, as the contract already says.** Contract line 29, owner-approved, names the baseline: the shipped `demo` profile's `omniagent-v2`, temperature `0`, `max_steps=8`. It says the exact digest and the Ollama version are frozen at preflight, and that the default `qwen2.5-coder:7b` is not the baseline. No amendment is needed. **Ruling 224:** "บันทึก + Push" (this entry).
+
+**Model facts, PM MEASURED read-only on 2026-12-24.** No prompt was sent, no model was loaded, and there was no eval lock.
+- **Ollama was already running.** `ollama.exe` (PID 13060) listens on `127.0.0.1:11434` only. `ollama app.exe` (PID 13696) is its client.
+- The owner's `ollama serve` failed with "bind: Only one usage of each socket address". That was a second copy trying to start, not a fault.
+- At PM's first probe, earlier in this session, the connection was refused. The owner started the app afterwards.
+- `/api/version`: **0.40.25**. `/api/ps`: no model loaded.
+- **`omniagent-v2:latest`** (what the demo profile resolves to):
+  - digest `05ba6fe701c5cb9d8e903c4514b75b70e655ff4936368b1fc2cfeb9356156cbf`
+  - 3.09 GB, family `qwen2`, **1.5B parameters**, F16, GGUF
+  - modified 2026-10-07
+- For reference, `qwen2.5-coder:7b` has digest `dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364` (7.6B, Q4_K_M). Eight models are installed in total.
+- **Not done:** the digest has not been compared with `models/promoted.json`, which is private and was not opened. Whether `omniagent-v2` can make the tool calls the cohort needs is **UNVERIFIED**; the contract's section 4 capability probe exists to answer that. The digest must be measured again at preflight, just before the first completion request, because it changes if the model is re-created.
+
+**Still open before a real run (owner):**
+- The capability probe: one synthetic request, which needs the eval lock and the section 4 preconditions.
+- The tool-error stop rule.
+- A real model observer.
+- Where `ExpiredRunsError` is handled.
