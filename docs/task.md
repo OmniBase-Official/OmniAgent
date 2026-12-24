@@ -1510,3 +1510,46 @@ No leak found (REPORTED by SE 06, with 28 planted leaks red).
 - The tool-error stop rule.
 - A real model observer.
 - Where `ExpiredRunsError` is handled.
+
+**Rulings 225-229 (2026-12-24, PM 07 chat):** **225** "I select check probe readiness". **226** "SE 06 สร้าง": SE 06 builds the probe script, tested with a fake client only. **227** "Push + PR". **228** "Merge เมื่อผ่าน". **229** "บันทึก + Push" (this entry).
+
+**Probe readiness, PM read-only check (MEASURED 2026-12-24, no request sent).** No probe script existed, either in the tracked tree or on any origin branch; `probe_echo` appeared only in the contract. Checked against the code:
+- **Proxy and redirects:** off. `agent.build_local_http_client` sets `trust_env=False` and `follow_redirects=False`, and uses `LoopbackOnlyTransport`.
+- **Endpoint:** must be loopback, via `config.validate_loopback_url`.
+- **Persistent logs:** refused. `log_file` is refused in `config.py` and `observability.py`, and `verbose` defaults to `False`.
+- **Retries:** SDK retries are fixed at `Literal[0]`. The agent's own retry loop defaults to `max_retries=2`, so a probe has to bypass it.
+
+**Capability probe script merged (integration `260fcb4`), NOT run.** SE 06 added two files, `scripts/capability_probe.py` (370 lines) and `tests/test_capability_probe.py` (78 tests, fake server only). No other file changed and no dependency was added.
+- **Inputs:** `--model`, `--expect-digest` and `--base-url` are required, with no defaults.
+- **Lock:** an `O_EXCL` lock in the git common directory, removed in `finally`. If a lock already exists, the probe refuses to run.
+- **Server check:** `/api/version` and `/api/tags` are read through the safe client. The probe refuses on a missing tag, an ambiguous tag or a digest mismatch, and `--dry-run` stops after these checks.
+- **The request:** exactly one chat completion, with `max_retries=0`, temperature 0, 256 tokens, a 180 s timeout, a fixed prompt and the `probe_echo` schema.
+- **The returned call is never executed.** The probe prints only `structured_call`, `finish_reason`, `tool` and `schema`, plus the version and digest. It writes no file.
+- **Exit codes:** 0 ran, 1 refused, 2 bad input, 3 failed, 130 cancelled.
+
+**PM MEASURED at `260fcb4`.** A local Ollama was running, so PM ran every pytest through a wrapper that refuses and counts any connection to port 11434; the wrapper's self-test refused and counted one.
+- ruff clean; mypy clean on win32 and linux (85 files).
+- Bank check OK; pin unchanged.
+- Probe tests: 3 runs passed, **0 connections to 11434**.
+- Full pytest: 2698 passed, 8 skipped, **0 connections to 11434**.
+- No lock was left behind.
+- Six planted faults, each restored by hash, with 0 connections throughout: a second request (15 red); digest not compared (2); dry run ignored (1); raw reply printed (10); lock never removed (32); SDK retries allowed (7, including statuses 500 and 429).
+- Counts-only sealed scan: 0, while the control branch still hit.
+
+**Push and merge.**
+- The branch was pushed to both remotes (hook pytest 2698 passed). PRs mntoyg #35 and organization #46 each passed all 5 checks.
+- Integration moved `4e46963`→`260fcb4` on `origin`, then `organization` (hook gates passed both times; full output in `.scratch/pm-probe/merge-probe-*.log`). `ls-remote` is equal on both remotes.
+- `ff_guard` was silent; the main checkout was fast-forwarded; PRs #35 and #46 are MERGED.
+- Post-merge push CI was still running on both repositories when this entry was written.
+
+**Note on the hook.** With Ollama up and no eval lock, the owner's hook ran its advisory local-model review (`qwen2.5-coder:7b`) on each push that had new commits. Each review is one request from the owner's own hook, not from PM or the probe. Every review said "No concrete problems found".
+
+**SE 06's context is at 69% (REPORTED by SE 06).** The next SE task goes to a fresh session.
+
+**State (MEASURED 2026-12-24).** Integration and the main checkout are at `260fcb4` on both remotes; `main` is unchanged; there is no eval lock; the `export_dataset.py` line is untouched.
+
+**Next before a real run (owner):** whether to fire the probe. Suggested order:
+1. `python scripts/capability_probe.py --model omniagent-v2 --expect-digest 05ba6fe701c5cb9d8e903c4514b75b70e655ff4936368b1fc2cfeb9356156cbf --base-url http://127.0.0.1:11434/v1 --dry-run`
+2. The same command without `--dry-run`.
+
+Still open: the tool-error stop rule, the real model observer, and where `ExpiredRunsError` is handled. Clean-up adds the merged branch `se/capability-probe`.
