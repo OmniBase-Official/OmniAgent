@@ -479,7 +479,11 @@ def test_a_checkout_with_windows_line_endings_of_a_committed_rule_passes(tmp_pat
     gitignore = repo / ".gitignore"
     gitignore.write_bytes(b"/.scratch/\n")
     assert run_git(repo, "add", ".gitignore").returncode == 0
-    assert run_git(repo, "commit", "-q", "-m", "store it with LF").returncode == 0
+    # --allow-empty: where the fixture already wrote LF (Linux), there is nothing new to store.
+    done = run_git(repo, "commit", "-q", "--allow-empty", "-m", "store it with LF")
+    assert done.returncode == 0
+    # Whatever newline the fixture used, HEAD now holds exactly the 11 LF bytes.
+    assert run_git(repo, "cat-file", "-s", "HEAD:.gitignore").stdout.strip() == "11"
     gitignore.write_bytes(b"/.scratch/\r\n")
     assert run_git(repo, "ls-files", "--eol", ".gitignore").stdout.split()[:2] == ["i/lf", "w/crlf"]
 
@@ -543,6 +547,51 @@ def test_repository_settings_cannot_make_an_uncommitted_gitignore_look_committed
         check_records_root(records_root(repo), repository=repo)
 
 
+BLOB_CONTENTS = [
+    b"",
+    b"/.scratch/\n",
+    b"/.scratch/\r\n",
+    b"line one\r\nline two\nline three\r",
+    bytes(range(256)),
+    "caf\u00e9 \u2603\n".encode(),
+    b"x" * 100_000,
+]
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_the_id_computed_here_is_the_id_git_gives(tmp_path: Path, object_format: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    done = run_git(repo, "init", "-q", f"--object-format={object_format}")
+    if done.returncode != 0:
+        pytest.skip("this Git cannot make a repository in that object format")
+    for number, content in enumerate(BLOB_CONTENTS):
+        sample = repo / f"sample-{number}.bin"
+        sample.write_bytes(content)
+        said = run_git(repo, "hash-object", "--no-filters", "--", sample.name).stdout.strip()
+
+        assert eval_records._blob_id(content, like=said) == said, number
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_a_committed_rule_passes_in_either_object_format(
+    tmp_path: Path, object_format: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if run_git(repo, "init", "-q", f"--object-format={object_format}").returncode != 0:
+        pytest.skip("this Git cannot make a repository in that object format")
+    (repo / ".gitignore").write_bytes(b"/.scratch/\n")
+    assert run_git(repo, "add", ".gitignore").returncode == 0
+    assert run_git(repo, "commit", "-q", "-m", "fixture").returncode == 0
+
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
+
+    (repo / ".gitignore").write_bytes(b"/.scratch/\n*.log\n")
+    with pytest.raises(RootRefusedError, match="not committed"):
+        check_records_root(records_root(repo), repository=repo)
+
+
 def test_a_working_tree_redirected_elsewhere_is_refused(tmp_path: Path) -> None:
     """``core.worktree`` makes Git read another folder's .gitignore than the repository's own."""
     repo = make_repo(tmp_path, gitignore="*.pyc\n")
@@ -561,9 +610,8 @@ def test_a_working_tree_redirected_elsewhere_is_refused(tmp_path: Path) -> None:
         ("rev-parse", "HEAD:.gitignore"),
         ("rev-parse", ":.gitignore"),
         ("rev-parse", "--show-toplevel"),
-        ("hash-object", "--no-filters"),
     ],
-    ids=["head-blob", "index-blob", "toplevel", "working-copy-blob"],
+    ids=["head-blob", "index-blob", "toplevel"],
 )
 def test_a_git_that_cannot_identify_the_gitignore_is_a_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, marker: str

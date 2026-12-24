@@ -35,7 +35,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -357,6 +356,19 @@ def _object_id(repository: Path, *arguments: str) -> str | None:
     return text if _OBJECT_ID.fullmatch(text) else None
 
 
+def _blob_id(content: bytes, *, like: str) -> str:
+    """The id Git gives a file with these bytes, in the object format ``like`` is written in.
+
+    Git hashes ``blob <size>\\0`` followed by the bytes: SHA-1, or SHA-256 for a repository made
+    with ``--object-format=sha256`` (its ids are 64 characters long). It is computed here rather
+    than by ``git hash-object`` so that nothing is piped to a process or written to a temporary
+    file; a test holds this to what ``git hash-object`` says, for both formats.
+    """
+    algorithm = "sha256" if len(like) == 64 else "sha1"  # noqa: PLR2004 - SHA-256 id length
+    header = b"blob %d\0" % len(content)
+    return hashlib.new(algorithm, header + content, usedforsecurity=False).hexdigest()
+
+
 def _refuse_uncommitted_gitignore(repository: Path) -> None:
     """Refuse unless ``.gitignore`` is the same file in ``HEAD``, the index and the working copy.
 
@@ -371,7 +383,7 @@ def _refuse_uncommitted_gitignore(repository: Path) -> None:
     repository settings (``diff.external``, a ``textconv`` named in ``.gitattributes``) and does
     not look at the working copy for a file the index marks ``assume-unchanged`` or
     ``skip-worktree``; it also refreshes the index, which can run a hook. Here Git only names the
-    ``HEAD`` and index blobs, and the working copy is hashed from its bytes with no filter.
+    ``HEAD`` and index blobs, and the working copy's bytes are hashed here, with no filter.
     ``core.worktree`` could make Git read another folder's ``.gitignore`` than the one hashed
     here, so the top level Git reports must be this repository. A line-ending difference alone
     (a checkout with Windows line endings) is not a difference: the file is hashed as it is, with
@@ -390,12 +402,9 @@ def _refuse_uncommitted_gitignore(repository: Path) -> None:
     except OSError:
         raise _not_committed() from None
     plain = data.replace(b"\r\n", b"\n")
-    with tempfile.TemporaryDirectory() as folder:
-        for number, content in enumerate(sorted({data, plain, plain.replace(b"\n", b"\r\n")})):
-            copy = Path(folder) / f"candidate-{number}"
-            copy.write_bytes(content)
-            if _object_id(repository, "hash-object", "--no-filters", "--", str(copy)) == head:
-                return
+    candidates = (data, plain, plain.replace(b"\n", b"\r\n"))
+    if any(_blob_id(content, like=head) == head for content in candidates):
+        return
     raise _not_committed()
 
 
