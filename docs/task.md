@@ -1553,3 +1553,37 @@ No leak found (REPORTED by SE 06, with 28 planted leaks red).
 2. The same command without `--dry-run`.
 
 Still open: the tool-error stop rule, the real model observer, and where `ExpiredRunsError` is handled. Clean-up adds the merged branch `se/capability-probe`.
+
+**Rulings 230-232 (2026-12-24, PM 07 chat):**
+- **230** "I select run the probe dry-run".
+- **231** "ยิงจริง": the owner approved firing the one-request capability probe.
+- **232** "บันทึก + Push" (this entry).
+
+**Capability probe, contract section 4: run once, MEASURED by PM on 2026-12-24.**
+- Tree: `.scratch/pm-docs` at integration `260fcb4`, clean.
+- Before each run: no eval lock, no push in progress.
+
+**Dry run** (exit 0; log in `.scratch/pm-probe/probe-dryrun.log`):
+- Output: `ollama_version=0.40.25`, `model=omniagent-v2 digest=05ba6fe701c5cb9d8e903c4514b75b70e655ff4936368b1fc2cfeb9356156cbf`, `digest_matches=yes`, `dry_run=yes: no completion request was sent`.
+- `/api/ps` was empty before and after, which confirms that no completion request was sent.
+- The lock was removed.
+
+**Real run, exactly one request** (`--model omniagent-v2 --expect-digest 05ba6fe7…6cbf --base-url http://127.0.0.1:11434/v1`; exit 0; 47 s including model load; log in `.scratch/pm-probe/probe-real.log`):
+- Output: `ollama_version=0.40.25`, the same digest, `digest_matches=yes`, **`structured_call=yes`, `finish_reason=tool_calls`, `tool=probe_echo`, `schema=valid`**.
+- The returned call was not executed.
+- No raw reply, argument value or prompt was printed or stored.
+- Afterwards the lock was removed. `/api/ps` showed `omniagent-v2:latest` loaded, with digest prefix `05ba6fe701c5`. PM did not unload it.
+
+**Reading, as the contract defines it.** This server/model pair can emit a valid structured tool call. It does not establish task success or security, and it does not show that this beats the ReAct parser.
+
+**State (MEASURED 2026-12-24):**
+- Integration and the main checkout are at `260fcb4` on both remotes.
+- `main` is unchanged.
+- No eval lock.
+- The `export_dataset.py` line is untouched.
+
+**Still open before the cohort (owner):**
+- The tool-error stop rule: keep it, or amend it.
+- A real model observer.
+- Where `ExpiredRunsError` is handled.
+- Whether a structured-call arm is planned. The contract says to start with the ReAct arm and that a structured arm is a separate decision.
