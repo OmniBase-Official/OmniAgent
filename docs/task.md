@@ -1371,3 +1371,29 @@ The register commit for ruling 164 and this section is local, not pushed.
   - `ff_guard` printed nothing; the main checkout was fast-forwarded; PRs #31 and #42 MERGED. Post-merge CI succeeded on both repositories.
 
 **State (MEASURED 2026-12-24):** integration and the main checkout are at `22b9059` on both remotes; `main` is unchanged; there is no eval lock; the `export_dataset.py` line is untouched. Open items are the same as in the previous entry. In addition, the merged branch `se/canary-e2e` awaits clean-up.
+
+**Rulings 207-210 (2026-12-24, PM 07 chat):** **207** "I select harden I3 + I4": SE hardens the code for SAE 01's slice 6 Info items I3 and I4. **208** "Push + PR". **209** "Merge เมื่อผ่าน". **210** "บันทึก + Push" (this entry).
+
+**I3 and I4 hardening merged (integration `f55a0f7`).** SE 06 made two commits on `se/records-i3-i4`, branched from `22b9059`. They change `scripts/eval_records.py`, `scripts/eval_retention.py` and their tests, and nothing else.
+- **`b1a01ea` I3:** `_refuse_tracked_paths` refuses the records root if Git tracks any path under `.scratch/eval-runs`. It checks both the index (`ls-files`) and `HEAD` (`ls-tree -r`). The `HEAD` check catches a file that was committed and then removed from the index only. A Git that cannot answer is also a refusal. The message names no path.
+- **`f55a0f7` I4:** a run whose start is more than `FUTURE_TOLERANCE` (5 minutes) after now is marked `future`. The tolerance covers clock steps of a few seconds while staying far below a wrong date. A future run:
+  - is listed with `state=future`;
+  - blocks a new run with `ExpiredRunsError`, whose message points to the clock and to `list`;
+  - is not expired, so `delete --expired` never deletes it. The owner can still run `delete --run <id>`.
+
+  A new run's own manifest never trips the check. A name that cannot be dated stays expired.
+- **PM MEASURED at `f55a0f7`:**
+  - Scope is clean. ruff is clean. mypy is clean on win32 and linux (83 files).
+  - `eval_bank.py check` reports OK, and the pin is unchanged.
+  - Full pytest: 2544 passed, 8 skipped, in 36 minutes. The machine was slow again; the cause is UNKNOWN, and the hook ran the same suite in about 150 s soon after.
+  - Probes: the main checkout's records root is still accepted. A folder dated 2099 with no manifest is now `future` and blocks a new run; before the change it was neither expired nor blocking.
+  - Seven mutations, each red on its aimed test and restored by hash: the index check, the `HEAD` check, the call itself, the `future` flag, the refusal of future runs, a zero tolerance, and the list state.
+  - The counts-only sealed scan of `22b9059..f55a0f7` found 0, while the control branch still hit.
+- **Push and merge:**
+  - The branch was pushed to both remotes. The hook ran the gates on origin (pytest 2544 passed). On organization it said "nothing new to review" and skipped the gates, because the same commit had just been checked.
+  - PRs mntoyg #32 and organization #43: 5 checks passed on both.
+  - Integration moved `22b9059`→`f55a0f7` on `origin`, then on `organization`. The hook's full gates passed both times (pytest 2544 passed). Full output is in `.scratch/pm-probe/merge-i3i4-*.log`. `ls-remote` was equal on both.
+  - `ff_guard` was silent, the main checkout was fast-forwarded, and PRs #32 and #43 are MERGED. Post-merge CI succeeded on origin; organization's push CI was still running when this entry was written.
+
+**State (MEASURED 2026-12-24):** integration and the main checkout are at `f55a0f7` on both remotes. `main` is unchanged, there is no eval lock, and the `export_dataset.py` line is untouched. **SAE findings on the evaluation harness:** the four Lows of slice 5 and slice 6's I3 and I4 are closed. I1 (a deliberate `.gitignore` rule naming the probe), I2 (a staged but uncommitted `.gitignore`) and I5 (a docs hint) remain optional.
+**Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where the future runner handles `ExpiredRunsError`. Clean-up also covers the merged branch `se/records-i3-i4`.
