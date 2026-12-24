@@ -157,6 +157,89 @@ def test_a_folder_git_does_not_ignore_is_refused(tmp_path: Path) -> None:
         check_records_root(records_root(repo), repository=repo)
 
 
+PROBE = "/.scratch/eval-runs/probe\n"
+
+
+def ignoring(
+    *, manifest: bool = True, trials: bool = True, outcome: bool = True, ledger: bool = True
+) -> str:
+    """A rule set that ignores the named record files and nothing else but the old probe."""
+    run = "/.scratch/eval-runs/*/"
+    lines = [PROBE]
+    lines += [
+        f"{run}{name}\n"
+        for name, wanted in (
+            ("manifest.json", manifest),
+            ("trials.jsonl", trials),
+            ("outcome.json", outcome),
+        )
+        if wanted
+    ]
+    lines += ["/.scratch/eval-runs/deletions.jsonl\n"] if ledger else []
+    return "".join(lines)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        PROBE,
+        "/.scratch/eval-runs/*\n!/.scratch/eval-runs/probe\n!/.scratch/eval-runs/2*/\n",
+        "/.scratch/*\n!/.scratch/eval-runs/\n",
+        ignoring(ledger=False),
+        ignoring(trials=False),
+        ignoring(manifest=False),
+        ignoring(outcome=False),
+        ignoring(manifest=False, trials=False, outcome=False),
+        "/.scratch/*\n!/.scratch/eval-runs/\n/.scratch/eval-runs/*\n!/.scratch/eval-runs/deletions.jsonl\n",
+    ],
+    ids=[
+        "only-probe",
+        "reinclude-probe",
+        "reinclude-folder",
+        "ledger-not-ignored",
+        "trials-not-ignored",
+        "manifest-not-ignored",
+        "outcome-not-ignored",
+        "ledger-only-not-ignored",
+        "ledger-reincluded",
+    ],
+)
+def test_a_rule_set_that_leaves_a_record_file_unignored_is_refused(
+    tmp_path: Path, rules: str
+) -> None:
+    repo = make_repo(tmp_path, gitignore=rules)
+
+    with pytest.raises(RootRefusedError, match="not ignored"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [("check-ignore", "not ignored"), ("ls-files", "not tracked")],
+    ids=["check-ignore", "ls-files"],
+)
+def test_a_git_that_cannot_answer_the_ignore_questions_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, message: str
+) -> None:
+    repo = make_repo(tmp_path)
+    real = eval_records._git
+
+    def mute(repository: Path, *arguments: str) -> object:
+        return None if arguments[0] == command else real(repository, *arguments)
+
+    monkeypatch.setattr(eval_records, "_git", mute)
+
+    with pytest.raises(RootRefusedError, match=message):
+        check_records_root(records_root(repo), repository=repo)
+
+
+def test_an_untracked_gitignore_is_refused(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, track_gitignore=False)
+
+    with pytest.raises(RootRefusedError, match="not tracked"):
+        check_records_root(records_root(repo), repository=repo)
+
+
 def test_an_ignore_that_only_this_clone_has_is_refused(tmp_path: Path) -> None:
     repo = make_repo(tmp_path, gitignore=None)
     (repo / ".git" / "info" / "exclude").write_text("/.scratch/\n", encoding="utf-8")
@@ -420,9 +503,9 @@ def test_a_clock_without_a_time_zone_is_refused(tmp_path: Path) -> None:
         {"planned_unanswerable_trials": 7},
         {"arm": "arm with spaces"},
     ],
-    ids=lambda overrides: next(iter(overrides))
-    + "-"
-    + str(len(str(next(iter(overrides.values()))))),
+    ids=lambda overrides: (
+        next(iter(overrides)) + "-" + str(len(str(next(iter(overrides.values())))))
+    ),
 )
 def test_a_plan_with_a_value_outside_the_schema_creates_nothing(
     tmp_path: Path, overrides: dict[str, object]
@@ -770,7 +853,7 @@ def test_a_trial_file_changed_after_the_outcome_no_longer_matches_its_hash(tmp_p
     assert run is not None
     with (run / "trials.jsonl").open("ab") as handle:
         handle.write(
-            b'{"record_type":"trial_started","task_id":"task-a","variant":"v1",' b'"repeat":3}\n'
+            b'{"record_type":"trial_started","task_id":"task-a","variant":"v1","repeat":3}\n'
         )
 
     assert "trials_changed" in read_run(run).problems

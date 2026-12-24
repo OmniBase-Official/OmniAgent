@@ -42,17 +42,24 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def make_repo(
-    tmp_path: Path, *, gitignore: str | None = "/.scratch/\n", commit: bool = False
+    tmp_path: Path,
+    *,
+    gitignore: str | None = "/.scratch/\n",
+    commit: bool = False,
+    track_gitignore: bool = True,
 ) -> Path:
     """A repository, with ``.scratch/`` ignored unless told otherwise.
 
-    A commit is made only when asked: a worktree needs one, nothing else here does.
+    The ``.gitignore`` is added to the index (tracked) unless told otherwise. A commit is made
+    only when asked: a worktree needs one, nothing else here does.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
     assert run_git(repo, "init", "-q").returncode == 0
     if gitignore is not None:
         (repo / ".gitignore").write_text(gitignore, encoding="utf-8")
+        if track_gitignore:
+            assert run_git(repo, "add", ".gitignore").returncode == 0
     if commit:
         (repo / "keep.txt").write_text("x\n", encoding="utf-8")
         assert run_git(repo, "add", "-A").returncode == 0

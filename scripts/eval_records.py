@@ -310,16 +310,43 @@ def refuse_links(path: Path) -> None:
             raise RootRefusedError("a component of the records folder is a link or not a folder")
 
 
+#: A run-id-shaped folder that does not exist: only its name is put to Git.
+_PROBE_RUN = "20000101T000000Z-00000000"
+#: The files a run writes and the ledger the script appends to: every one must be ignored.
+_RECORD_PATHS = (
+    *(f".scratch/eval-runs/{_PROBE_RUN}/{name}" for name in RUN_FILES),
+    f".scratch/eval-runs/{LEDGER_NAME}",
+)
+
+
+def _not_ignored() -> RootRefusedError:
+    return RootRefusedError("the records folder is not ignored by the repository's .gitignore")
+
+
 def _refuse_untracked_ignore(root: Path) -> None:
-    """Refuse a root that Git would not ignore through the tracked ``.gitignore``."""
+    """Refuse a root unless the tracked ``.gitignore`` ignores every file a run can write.
+
+    Git is asked about the real record names under a run-id-shaped folder, not about one
+    stand-in file. A path counts only if the rule that matched it comes from the repository's
+    own ``.gitignore`` and is not a ``!`` re-include, and that file must itself be tracked.
+    """
     repository = root.parent.parent
-    probe = ".scratch/eval-runs/probe"
-    done = _git(repository, "check-ignore", "-v", "--no-index", "--", probe)
-    if done is None or done.returncode != 0:
-        raise RootRefusedError("the records folder is not ignored by the repository's .gitignore")
-    source, _, _ = done.stdout.partition("\t")
-    if not source.startswith(".gitignore:"):
-        raise RootRefusedError("the records folder is not ignored by the repository's .gitignore")
+    done = _git(repository, "check-ignore", "-v", "--no-index", "--", *_RECORD_PATHS)
+    if done is None:
+        raise _not_ignored()
+    # "<source>:<line>:<pattern>\t<path>"; a path no rule matched is not listed at all.
+    reported: dict[str, str] = {}
+    for line in done.stdout.splitlines():
+        rule, _, path = line.partition("\t")
+        reported[path] = rule
+    for path in _RECORD_PATHS:
+        source, _, rest = reported.get(path, "").partition(":")
+        pattern = rest.partition(":")[2]
+        if source != ".gitignore" or pattern.startswith("!"):
+            raise _not_ignored()
+    tracked = _git(repository, "ls-files", "--error-unmatch", "--", ".gitignore")
+    if tracked is None or tracked.returncode != 0:
+        raise RootRefusedError("the repository's .gitignore is not tracked")
 
 
 def check_records_root(root: Path, *, repository: Path = PROJECT) -> Path:
