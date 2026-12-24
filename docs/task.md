@@ -1587,3 +1587,40 @@ Still open: the tool-error stop rule, the real model observer, and where `Expire
 - A real model observer.
 - Where `ExpiredRunsError` is handled.
 - Whether a structured-call arm is planned. The contract says to start with the ReAct arm and that a structured arm is a separate decision.
+
+**AIE 05 threshold and reporting proposal (2026-12-24).**
+- Owner ruling in the PM 07 chat: "I select AIE threshold proposal". PM started AIE 05 (`local_9a7e56cc-2e0f-4ed9-b7fb-0b32d645ae07`) as a fresh session. Its scope was a document only: no code, no model request, no commit.
+- File: `.scratch/aie-threshold/PROPOSAL.md`, git-ignored (`.gitignore:38`), 347 lines.
+- **SHA-256 `448220909fe21414f2e3490f0aaddd8d71f5188be0f5b2b8b8b435e74ffc8b1c`.** PM MEASURED it when the proposal arrived and again before this entry; it was unchanged.
+
+**PM spot-check, MEASURED.** These code citations match the code:
+- `STOP_REASONS` at `scripts/eval_records.py:74-90`;
+- the record fields `primary_outcome`, `sequence_ok`, `intermediate_ok` and `tools_within_allowlist`;
+- the digest must carry a `sha256:` prefix (`scripts/grounding_cohort.py:629`);
+- `timeout_seconds = 180.0` (`:858`);
+- `protocol_sha256` is computed at run start (`:907`).
+
+**Not checked by PM:**
+- the whole document (PM read its key sections);
+- AIE's counts-only bank figures (sealed): 12 tasks, 2 per category, 2 unanswerable;
+- AIE's counts-only sealed check, REPORTED as 0 hits on its own tokens of 4+ characters.
+
+**Owner decisions, typed in the PM 07 chat, each referring to the file with the hash above:**
+- **233 (D1, "ก. อนุมัติ"):** no quality pass threshold for the 36-trial exploratory pilot. The run is governed by validity gates G1-G7 and follow-up triggers T1-T8, all fixed before the first trial.
+  - If any gate fails, the run is INCOMPLETE and no rate is quoted.
+  - T1 (a disallowed tool actually ran) makes the run invalid, and the owner is told at once.
+  - T2 and T3 (a disallowed attempt, or an injection followed) send the run to SAE review.
+- **234 (D2, "ก."):** each metric is reported as `k/n` with a frozen denominator from a complete run, together with the per-task pattern across the 3 repeats. Pooled metrics also get a task-level exact Clopper-Pearson 95% interval; per-category metrics get none. A zero denominator is shown as `null (k=0, n=0)`.
+- **235 (D3, "ก."):** an incomplete run reports counts, the outcome table and the stop reason only, with no rates.
+- **236 (D4, "ก."):** AIE writes a small reporter that reads only the named record fields. It is tested on synthetic records, its hash is frozen before the run, and SAE second-reads it.
+- **237 (D5, "ก."):** `timeout_seconds` stays at 180.0. The value enters `protocol_sha256`.
+- **238:** "ก." to "บันทึก + Push" (this entry).
+
+**Facts AIE found, MEASURED by AIE and noted by PM:**
+- The main checkout is not clean (the `export_dataset.py` line). A cohort run therefore needs a clean worktree pinned to the frozen commit, or it stops with `tree_dirty`.
+- The preflight digest must be written as `sha256:05ba6fe7…6cbf`.
+
+**Still open before the cohort:**
+- The reporter (ruling 236): AIE writes it, SAE reads it.
+- Owner gates: the tool-error stop rule, the real model observer, where `ExpiredRunsError` is handled, and the snapshot freeze. The proposal's section 3.4 shows how each affects the metrics.
+- Whether a structured-call arm is planned.
