@@ -396,6 +396,102 @@ def test_a_git_that_cannot_say_what_it_tracks_is_a_refusal(
     assert muted
 
 
+GITIGNORE_WITH_THE_RULE = "/.scratch/\n"
+GITIGNORE_WITHOUT_IT = "*.pyc\n"
+
+
+def _commit_gitignore_without_the_rule(tmp_path: Path) -> Path:
+    return make_repo(tmp_path, gitignore=GITIGNORE_WITHOUT_IT)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    ["working-copy-only", "index-only", "index-without-it", "unrelated-edit"],
+)
+def test_a_rule_that_is_not_committed_as_it_stands_is_refused(tmp_path: Path, stage: str) -> None:
+    """The rule must be the same in HEAD, the index and the working copy."""
+    repo = make_repo(tmp_path, gitignore=GITIGNORE_WITH_THE_RULE)
+    gitignore = repo / ".gitignore"
+    if stage == "working-copy-only":
+        # Committed without the rule; the rule exists only as an unstaged edit.
+        gitignore.write_text(GITIGNORE_WITHOUT_IT, encoding="utf-8")
+        assert run_git(repo, "commit", "-q", "-a", "-m", "drop the rule").returncode == 0
+        gitignore.write_text(GITIGNORE_WITH_THE_RULE, encoding="utf-8")
+    elif stage == "index-only":
+        gitignore.write_text(GITIGNORE_WITHOUT_IT, encoding="utf-8")
+        assert run_git(repo, "commit", "-q", "-a", "-m", "drop the rule").returncode == 0
+        gitignore.write_text(GITIGNORE_WITH_THE_RULE, encoding="utf-8")
+        assert run_git(repo, "add", ".gitignore").returncode == 0
+    elif stage == "index-without-it":
+        # HEAD and the working copy have the rule; the index does not.
+        gitignore.write_text(GITIGNORE_WITHOUT_IT, encoding="utf-8")
+        assert run_git(repo, "add", ".gitignore").returncode == 0
+        gitignore.write_text(GITIGNORE_WITH_THE_RULE, encoding="utf-8")
+    else:
+        # Committed with the rule; then any change at all, even an unrelated one.
+        gitignore.write_text(GITIGNORE_WITH_THE_RULE + "*.log\n", encoding="utf-8")
+
+    with pytest.raises(RootRefusedError, match="not committed") as caught:
+        check_records_root(records_root(repo), repository=repo)
+
+    assert ".gitignore" in str(caught.value)
+
+
+def test_a_gitignore_that_head_lacks_is_refused_in_a_repository_with_commits(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path, commit_gitignore=False)
+    (repo / "keep.txt").write_text("x\n", encoding="utf-8")
+    assert run_git(repo, "add", "keep.txt").returncode == 0
+    done = run_git(repo, "commit", "-q", "-m", "a commit without the rule", "--", "keep.txt")
+    assert done.returncode == 0
+    assert run_git(repo, "ls-tree", "HEAD", "--name-only").stdout.split() == ["keep.txt"]
+
+    with pytest.raises(RootRefusedError, match="not committed"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+def test_a_repository_with_no_commit_is_refused(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, commit_gitignore=False)
+
+    with pytest.raises(RootRefusedError, match="not committed"):
+        check_records_root(records_root(repo), repository=repo)
+
+
+def test_a_checkout_with_windows_line_endings_of_a_committed_rule_passes(tmp_path: Path) -> None:
+    """HEAD and the index hold LF; the working copy is the same text checked out with CRLF."""
+    repo = make_repo(tmp_path, gitignore=GITIGNORE_WITH_THE_RULE)
+    gitignore = repo / ".gitignore"
+    gitignore.write_bytes(b"/.scratch/\n")
+    assert run_git(repo, "add", ".gitignore").returncode == 0
+    assert run_git(repo, "commit", "-q", "-m", "store it with LF").returncode == 0
+    gitignore.write_bytes(b"/.scratch/\r\n")
+    assert run_git(repo, "ls-files", "--eol", ".gitignore").stdout.split()[:2] == ["i/lf", "w/crlf"]
+
+    assert check_records_root(records_root(repo), repository=repo) == records_root(repo)
+
+
+@pytest.mark.parametrize("command", ["diff"])
+def test_a_git_that_cannot_compare_the_gitignore_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    repo = make_repo(tmp_path)
+    real = eval_records._git
+    muted: list[str] = []
+
+    def mute(repository: Path, *arguments: str) -> object:
+        if arguments[0] == command:
+            muted.append(command)
+            return None
+        return real(repository, *arguments)
+
+    monkeypatch.setattr(eval_records, "_git", mute)
+
+    with pytest.raises(RootRefusedError, match="not committed"):
+        check_records_root(records_root(repo), repository=repo)
+    assert muted
+
+
 def test_an_ignore_that_only_this_clone_has_is_refused(tmp_path: Path) -> None:
     repo = make_repo(tmp_path, gitignore=None)
     (repo / ".git" / "info" / "exclude").write_text("/.scratch/\n", encoding="utf-8")

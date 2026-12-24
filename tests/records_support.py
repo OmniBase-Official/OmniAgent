@@ -47,11 +47,13 @@ def make_repo(
     gitignore: str | None = "/.scratch/\n",
     commit: bool = False,
     track_gitignore: bool = True,
+    commit_gitignore: bool = True,
 ) -> Path:
     """A repository, with ``.scratch/`` ignored unless told otherwise.
 
-    The ``.gitignore`` is added to the index (tracked) unless told otherwise. A commit is made
-    only when asked: a worktree needs one, nothing else here does.
+    The ``.gitignore`` is added to the index (tracked) and committed, alone, unless told
+    otherwise: the records root is accepted only for a rule that is committed. ``commit=True``
+    also commits a second file, which a worktree needs and nothing else here does.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -63,6 +65,8 @@ def make_repo(
     if commit:
         (repo / "keep.txt").write_text("x\n", encoding="utf-8")
         assert run_git(repo, "add", "-A").returncode == 0
+        assert run_git(repo, "commit", "-q", "-m", "fixture").returncode == 0
+    elif commit_gitignore and gitignore is not None and track_gitignore:
         assert run_git(repo, "commit", "-q", "-m", "fixture").returncode == 0
     return repo
 

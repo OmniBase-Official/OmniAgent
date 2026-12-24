@@ -338,6 +338,31 @@ def _not_ignored() -> RootRefusedError:
     return RootRefusedError("the records folder is not ignored by the repository's .gitignore")
 
 
+def _not_committed() -> RootRefusedError:
+    return RootRefusedError("the repository's .gitignore is not committed as it stands")
+
+
+def _refuse_uncommitted_gitignore(repository: Path) -> None:
+    """Refuse unless ``.gitignore`` is the same in ``HEAD``, the index and the working copy.
+
+    The rules are read from the working copy, but "tracked" only says the index lists the
+    file. A rule that exists only in the working copy, or only in the index, protects nothing
+    once that copy is reset or the commit is made without it. So the committed file must be the
+    file the rules came from. This also refuses any unrelated uncommitted edit of ``.gitignore``
+    until it is committed or reverted, and a repository with no commit (the comparison with
+    ``HEAD`` fails, as it does for a ``.gitignore`` that ``HEAD`` lacks): a deliberate cost, since
+    a run is rare and the message says what to do. A CR before a line end is not a difference
+    (a checkout with Windows line endings against the stored file).
+    """
+    for arguments in (
+        ("diff", "--ignore-cr-at-eol", "HEAD", "--", ".gitignore"),
+        ("diff", "--cached", "--ignore-cr-at-eol", "HEAD", "--", ".gitignore"),
+    ):
+        compared = _git(repository, *arguments)
+        if compared is None or compared.returncode != 0 or compared.stdout.strip():
+            raise _not_committed()
+
+
 def _refuse_untracked_ignore(root: Path) -> None:
     """Refuse a root unless the tracked ``.gitignore`` ignores the folder and its record files.
 
@@ -363,6 +388,7 @@ def _refuse_untracked_ignore(root: Path) -> None:
     tracked = _git(repository, "ls-files", "--error-unmatch", "--", ".gitignore")
     if tracked is None or tracked.returncode != 0:
         raise RootRefusedError("the repository's .gitignore is not tracked")
+    _refuse_uncommitted_gitignore(repository)
 
 
 def _tracks_a_path() -> RootRefusedError:
@@ -398,9 +424,10 @@ def check_records_root(root: Path, *, repository: Path = PROJECT) -> Path:
     Allowed: exactly ``<main checkout>/.scratch/eval-runs`` of the repository
     ``repository`` belongs to (a worktree's own ``.scratch`` is not it), given as an
     absolute local path with no ``..``; no existing component a link, junction or
-    reparse point; the folder ignored by the tracked ``.gitignore`` so a stray
-    ``git add`` cannot stage it; and nothing under it tracked by Git, in the index or in
-    ``HEAD``, so a file added earlier with ``git add -f`` is not waved through.
+    reparse point; the folder ignored by the tracked ``.gitignore``, committed as it stands
+    (the same in ``HEAD``, the index and the working copy), so a stray ``git add`` cannot
+    stage it; and nothing under it tracked by Git, in the index or in ``HEAD``, so a file
+    added earlier with ``git add -f`` is not waved through.
 
     Not stopped: see the report of slice 5. A swap made after this check, another
     local account reading the folder, ``git clean -x`` removing it, and a caller who
