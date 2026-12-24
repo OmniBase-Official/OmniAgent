@@ -714,3 +714,42 @@ def test_the_script_has_no_recursive_delete() -> None:
 
     assert "rmtree" not in source
     assert "import shutil" not in source
+
+
+# --------------------------------------------------------------------------- #
+# what the operator is told about a run the script will not delete
+# --------------------------------------------------------------------------- #
+
+#: Words that would suggest deleting a folder together with what is inside it, or a one-liner.
+NOT_ADVICE = ("rmtree", "rm -", "-recurse", "remove-item", "rmdir /", "rd /", "del /", "&&", "| ")
+HINT = ("list", "by hand", "empty folder", "one by one")
+
+
+def test_the_refusal_for_an_unreadable_run_says_how_to_remove_it_by_hand(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = make_repo(tmp_path)
+    old, _ = two_runs(repo)
+    stray = old.parent / "20250101T000000Z-0000000a"
+    stray.mkdir()
+    (stray / "manifest.json").write_text("SECRET-LOOKING-TEXT", encoding="utf-8")
+
+    assert run_script(repo, "delete", "--expired", "--apply") == 1
+
+    out = capsys.readouterr().out
+    refusal = next(line for line in out.splitlines() if line.startswith(f"refused {stray.name}"))
+    assert "the owner decides" in refusal
+    for word in HINT:
+        assert word in refusal, word
+    assert not [bad for bad in NOT_ADVICE if bad in refusal.lower()]
+    assert "SECRET-LOOKING-TEXT" not in out
+    assert str(tmp_path) not in out, "the refusal names a path"
+    assert stray.exists()
+
+
+def test_the_module_docstring_describes_the_removal_by_hand_and_no_recursive_delete() -> None:
+    text = (eval_retention.__doc__ or "").lower()
+
+    for word in (*HINT, "manifest.json", "trials.jsonl", "outcome.json"):
+        assert word in text, word
+    assert not [bad for bad in NOT_ADVICE if bad in text]

@@ -14,6 +14,16 @@ recursive delete, so a link, a junction or an unknown entry stops it and is repo
 deletion is checked with ``lstat`` and appended to ``deletions.jsonl``, which holds ids,
 times and hashes and no trial data.
 
+A run the script will not delete stays on disk and blocks every new run until the owner removes
+it. That is a folder ``list`` shows as ``state=unreadable`` (no readable manifest, so it is dated
+by its name), and the refusal says "the owner decides". Remove it by hand, in this order: run
+``list`` and look inside the folder first; delete the files it holds, ``manifest.json``,
+``trials.jsonl`` and ``outcome.json``, one by one; then delete the empty folder. Do not delete a
+folder together with what is in it, and do not use a one-line shell command for it. A folder that
+holds anything else, or that is a link or a junction, is not a run: leave it and look at it.
+A run shown as ``state=future`` is dated after the clock; check the clock before anything else,
+and delete it only with ``--run <run id> --apply`` if it really is wrong.
+
 This is ordinary deletion, not secure erase. Backups, shadow copies, an antivirus quarantine
 and copies somebody made are not reached. The script does not rely on the folder surviving: a
 missing folder is reported and is not an error.
@@ -82,7 +92,10 @@ def _inspect(entry: RunEntry) -> tuple[tuple[str, ...], str]:
     if _is_link(folder) or not stat.S_ISDIR(folder.st_mode):
         raise RefusedError("the run folder is a link, a junction or not a folder")
     if not entry.readable:
-        raise RefusedError("the manifest is unreadable or names another run; the owner decides")
+        raise RefusedError(
+            "the manifest is unreadable or names another run; the owner decides. After `list`, "
+            "delete its record files one by one by hand, then the empty folder"
+        )
     try:
         names = sorted(child.name for child in os.scandir(entry.path))
     except OSError:

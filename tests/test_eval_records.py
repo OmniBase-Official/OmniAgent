@@ -1429,6 +1429,22 @@ def test_a_new_run_is_refused_while_an_expired_one_is_still_on_disk(
         assert len(scan_runs(records_root(repo), START)) == 2
 
 
+def test_the_refusal_for_expired_runs_points_to_the_removal_by_hand(tmp_path: Path) -> None:
+    """A run the script refuses to delete would otherwise block every new run with no way out."""
+    repo = make_repo(tmp_path)
+    started_run(repo)
+    later = make_recorder(repo, Clock(START + NINETY_DAYS), Entropy(2))
+
+    with pytest.raises(ExpiredRunsError) as caught:
+        later.begin(plan())
+
+    message = str(caught.value)
+    for word in ("list", "by hand", "unreadable", "eval_retention.py"):
+        assert word in message, word
+    assert "rmtree" not in message
+    assert "rm -" not in message
+
+
 def test_the_refusal_names_the_command_and_no_run(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     first = started_run(repo)

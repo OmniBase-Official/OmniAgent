@@ -1184,7 +1184,9 @@ def refuse_expired(root: Path, now: datetime) -> None:
     if expired:
         problems.append(
             f"{expired} run(s) are past retention; delete them first with: "
-            "python scripts/eval_retention.py --root <records folder> delete --expired --apply"
+            "python scripts/eval_retention.py --root <records folder> delete --expired --apply "
+            "(a run it refuses as unreadable stays: check with list, then remove it by hand, "
+            "as the docstring of scripts/eval_retention.py describes)"
         )
     if future:
         problems.append(
