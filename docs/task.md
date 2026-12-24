@@ -1345,3 +1345,29 @@ The register commit for ruling 164 and this section is local, not pushed.
 **State (MEASURED 2026-12-24):** integration and main checkout `ac06b6d` on both remotes; `main` unchanged; no eval lock; `export_dataset.py` line untouched. **The retention gate before the first real run is closed.**
 **Still open before a real run (owner):** the model and its exact digest; the tool-error stop rule; a real model observer; the probe preconditions; where the future runner handles `ExpiredRunsError`. Optional hardening from SAE's slice 6 Info: I3 (force-added record file) and I4 (future-dated run never expires; PM reproduced). Also open: `export_dataset.py`, the daily workflow, SAE Low 5, the Codex branches (patch preview: untested opt-in flag [Medium], amendment record date and ruling), CodeQL default setup or the advanced job.
 **Clean-up needing approval:** as before, plus the merged branches `se/slice5-sae-lows` and `se/contract-retention-90d` on both remotes, and `.scratch/pm-probe`.
+
+**Rulings 203-206 (2026-12-24, PM 07 chat):** **203** "I select ค": SE builds the end-to-end canary test. **204** "Push + PR". **205** "Merge เมื่อผ่าน". **206** "บันทึก + Push" (this entry).
+
+**End-to-end canary test merged (integration `22b9059`).** SE 06 committed `22b9059` on `se/canary-e2e` (from `ac06b6d`). It adds one new file, `tests/test_canary_end_to_end.py` (+560), and changes no production code. It answers contract section 5, item 4.
+- **What it runs:** `main.main` with a real TOML config, a real dispatcher, the sandbox and the read-only tools. Only the model is scripted; there is no Ollama and no network.
+- **13 canaries:** prompts; tool arguments; the content of a file that is really read; a real tool error (a file that really vanishes); a real crash that reaches the dispatcher catch-all; the final answer; three secrets.
+- **Sinks:** stderr, every `omniagent` log record before it is formatted, the root logger, new files under `tmp_path`, and stdout (the answer is allowed there, and the verbose trace by design). A real cohort run is checked too, with every record file scanned.
+- **9 forms per canary.** A 2×2 matrix (quiet or verbose, crossed with the key from the environment or from the TOML file).
+- **No leak found** (REPORTED by SE 06). SE 06 reports 34 planted leaks, each red on the expected sink. In its own run, SE 06 tried `chmod` on a helper script; the rules block `chmod`, and the hook stopped it.
+- **PM MEASURED at `22b9059`:**
+  - Scope: one file. ruff clean; mypy clean on win32 and linux (83 files).
+  - The new file: 22 passed. Run 15 times in a row: all passed.
+  - Full pytest: 2518 passed, 8 skipped.
+  - Three leaks planted independently, each restored by hash. Observation head sent to the debug log: red, naming `log-records/.../head`. Python-escaped observation written to stderr: red, the cohort test included. A base64 observation written to stderr: **not caught**. That is a known limit, stated in the PR.
+  - Counts-only sealed scan: 0, with the control branch still hitting.
+- **Not covered:** base64, hex and paraphrased copies; the `exc_info` error paths; the REPL, `--tool` and the exporter; writes outside `tmp_path`.
+- **Push and merge:**
+  - Branch pushed to both remotes (hook pytest 2518 passed). PRs mntoyg #31 and organization #42: 5 checks passed on both.
+  - Integration `ac06b6d`→`22b9059` on `origin` went through (hook pytest 2518 passed).
+  - **The first push to `organization` was blocked by the hook: `pytest: FAILED`.** For a short time the two remotes differed (origin `22b9059`, organization `ac06b6d`).
+  - **PM's mistake:** the push command filtered the hook's output through `grep`, which dropped the six failure lines the hook prints. **The cause is UNKNOWN.**
+  - A full pytest in the same tree then passed: 2518 passed in 182 s. A single retry of the organization push passed (hook pytest 2518 passed), and `ls-remote` was equal on both.
+  - One possible cause is that the hook's pytest started right after the origin push's pytest and raced on the temporary folder this machine has trouble cleaning. That is UNVERIFIED. From now on PM keeps the full push output in a file.
+  - `ff_guard` printed nothing; the main checkout was fast-forwarded; PRs #31 and #42 MERGED. Post-merge CI succeeded on both repositories.
+
+**State (MEASURED 2026-12-24):** integration and the main checkout are at `22b9059` on both remotes; `main` is unchanged; there is no eval lock; the `export_dataset.py` line is untouched. Open items are the same as in the previous entry. In addition, the merged branch `se/canary-e2e` awaits clean-up.
