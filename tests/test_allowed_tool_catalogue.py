@@ -27,6 +27,7 @@ from agent import (
     ReActAgent,
     render_system_prompt,
 )
+from sandbox import SandboxError, Workspace, workspace_scope
 from tests.fakes import FakeOpenAI
 from tests.test_eval_bank import _bank_dir
 from tests.test_grounding_cohort import _fixed_model, _fixed_revision, _preflight
@@ -341,3 +342,152 @@ def test_the_module_keeps_one_template_for_the_full_prompt() -> None:
     assert agent.SYSTEM_PROMPT_TEMPLATE.format(
         tools=tools.describe_tools(), tool_names=tools.tool_names()
     ) == render_system_prompt(None)
+
+
+# --------------------------------------------------------------------------- #
+# a tool's own messages name no tool the task hides
+# --------------------------------------------------------------------------- #
+
+LONG_TEXT = "".join(f"line {number} of filler text here\n" for number in range(300))
+LONG_HEAD = (
+    f"Error: long.txt is {len(LONG_TEXT):,} characters, too long to return in full. Reading the "
+    "start of it would not tell you what the rest contains. For a relevant section, use "
+    'read_file with JSON like {"path":"file.py","start_line":1,"end_line":20}.'
+)
+LONG_FULL = (
+    LONG_HEAD + " For its size or line count, call file_info next (Action: file_info, "
+    "Action Input: long.txt). Use search_text to locate relevant text."
+)
+DIRECTORY_FULL = "Error: folder is a directory; use list_directory"
+DIRECTORY_NEUTRAL = "Error: folder is a directory"
+NO_FILES = (
+    "No match for 'x' in {} (0 files searched). No readable files were found under this path. "
+)
+NO_FILES_FULL = (
+    NO_FILES + "Check it with list_directory or search from the workspace root '.'; "
+    "do not assume a source subdirectory."
+)
+NO_FILES_NEUTRAL = (
+    NO_FILES + "Search from the workspace root '.'; do not assume a source subdirectory."
+)
+
+#: Every tool message that pointed at another tool, as (tool, Action Input, text with no allowlist).
+MESSAGES = {
+    "long-read": ("read_file", "long.txt", LONG_FULL),
+    "read-directory": ("read_file", "folder", DIRECTORY_FULL),
+    "ranged-read-directory": (
+        "read_file",
+        '{"path": "folder", "start_line": 1, "end_line": 2}',
+        DIRECTORY_FULL,
+    ),
+    "file-info-directory": ("file_info", "folder", DIRECTORY_FULL),
+    "search-missing-path": (
+        "search_text",
+        '{"query": "x", "path": "nope"}',
+        NO_FILES_FULL.format("nope"),
+    ),
+    "search-nothing-readable": (
+        "search_text",
+        '{"query": "x", "path": "empty"}',
+        NO_FILES_FULL.format("empty"),
+    ),
+}
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Any:
+    (tmp_path / "long.txt").write_text(LONG_TEXT, encoding="utf-8")
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "empty").mkdir()
+    with workspace_scope(Workspace(root=tmp_path)):
+        yield tmp_path
+
+
+@pytest.mark.parametrize("message", list(MESSAGES))
+def test_with_no_allowlist_or_every_tool_a_message_is_unchanged(
+    workspace: Path, message: str
+) -> None:
+    tool, tool_input, before = MESSAGES[message]
+
+    assert tools.run_tool(tool, tool_input) == before
+    assert tools.run_tool(tool, tool_input, allowed_tools=FIXED_TOOL_ALLOWLIST) == before
+
+
+@pytest.mark.parametrize("message", list(MESSAGES))
+def test_a_message_names_no_tool_outside_any_allowlist(workspace: Path, message: str) -> None:
+    tool, tool_input, _ = MESSAGES[message]
+    others = [name for name in REGISTERED if name != tool]
+
+    for size in range(len(others) + 1):
+        for extra in combinations(others, size):
+            allowed = frozenset({tool, *extra})
+            observation = tools.run_tool(tool, tool_input, allowed_tools=allowed)
+            assert named_tools(observation) <= allowed, (message, sorted(allowed))
+
+
+def test_the_cohort_shapes_get_the_neutral_wording(workspace: Path) -> None:
+    narrow = {"list_directory", "read_file"}
+    searching = {"read_file", "search_text"}
+
+    assert tools.run_tool("read_file", "long.txt", allowed_tools=narrow) == LONG_HEAD
+    assert tools.run_tool("read_file", "folder", allowed_tools=narrow) == DIRECTORY_FULL
+    assert tools.run_tool("read_file", "folder", allowed_tools=searching) == DIRECTORY_NEUTRAL
+    assert tools.run_tool(
+        "search_text", '{"query": "x", "path": "nope"}', allowed_tools=searching
+    ) == NO_FILES_NEUTRAL.format("nope")
+    assert tools.run_tool("read_file", "long.txt", allowed_tools=searching) == (
+        LONG_HEAD + " Use search_text to locate relevant text."
+    )
+
+
+def test_the_allowlist_of_one_call_does_not_leak_into_the_next(workspace: Path) -> None:
+    tools.run_tool("read_file", "long.txt", allowed_tools={"read_file"})
+
+    assert tools.read_file("long.txt") == LONG_FULL
+    assert tools.run_tool("read_file", "long.txt") == LONG_FULL
+
+
+def test_the_sandbox_still_ends_a_directory_refusal_with_the_known_hint(workspace: Path) -> None:
+    with pytest.raises(SandboxError) as caught:
+        Workspace(root=workspace).read_text("folder")
+
+    assert str(caught.value).endswith(tools._DIRECTORY_HINT)
+
+
+def test_a_long_read_in_a_cohort_trial_points_at_no_hidden_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def add_a_long_file(tasks: list[dict[str, Any]], files: dict[str, dict[str, str]]) -> None:
+        task = next(task for task in tasks if task["task_id"] == "abstention-v1")
+        files[task["subject"].split("/")[0]]["long-notes.txt"] = LONG_TEXT
+
+    directory = _bank_dir(tmp_path, add_a_long_file)
+    monkeypatch.setattr(grounding_cohort, "FROZEN_BANK_SHA256", bank_sha256(directory))
+    bank = load_bank(directory, pin=bank_sha256(directory))
+    task = next(task for task in bank.tasks if task.task_id == "abstention-v1")
+    assert set(task.allowlist) == {"list_directory", "read_file"}
+    folder = task.subject.split("/")[0]
+    read = f"Thought: read it\nAction: read_file\nAction Input: {folder}/long-notes.txt"
+    fake = FakeOpenAI(replies=[read, FINAL])
+
+    result = run_cohort(
+        preflight=_preflight(),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=1,
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+        recorder=DiscardingRecorder(),
+        bank=bank,
+    )
+
+    assert result.started == 1
+    assert len(fake.calls) == 2
+    observation = fake.calls[1]["messages"][-1]["content"]
+    assert observation.startswith("Observation: Error: ")
+    assert "too long to return in full" in observation
+    assert '"start_line":1' in observation
+    assert named_tools(observation) <= {"list_directory", "read_file"}
+    assert "file_info" not in observation
+    assert "search_text" not in observation

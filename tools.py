@@ -21,6 +21,7 @@ import operator
 import re
 import tomllib
 from collections.abc import Callable, Collection, Iterator, Set
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -514,6 +515,7 @@ def run_tool(
         )
         return f"Error: {exc}"
 
+    token = _SHOWN_TOOLS.set(None if allowed_tools is None else frozenset(allowed_tools))
     try:
         return tool.run(args)
     except Exception as exc:  # noqa: BLE001 - a tool must never crash the loop
@@ -525,6 +527,8 @@ def run_tool(
             tool_name=tool.name,
         )
         return f"Error: tool {name!r} raised {type(exc).__name__}: {exc}"
+    finally:
+        _SHOWN_TOOLS.reset(token)
 
 
 # --------------------------------------------------------------------------- #
@@ -609,6 +613,27 @@ def _iter_search_files(start: Path, workspace: Workspace) -> Iterator[Path]:
 #: separated by a space or tab, one or two of them, at the very end.
 _STRAY_ARGS = re.compile(r"(.+?)((?:[ \t]+-?[0-9]+){1,2})")
 _NO_SUCH_FILE = "no such file: "
+#: How the sandbox ends its refusal of a directory where a file was expected.
+_DIRECTORY_HINT = "; use list_directory"
+
+#: The allowlist of the tool call ``run_tool`` is making, or None when there is none (the CLI,
+#: or a tool called directly). A tool's own messages name another tool only when this allows it,
+#: so an observation never points the model at a tool its task hides (owner ruling 250).
+_SHOWN_TOOLS: ContextVar[frozenset[str] | None] = ContextVar("omniagent_shown_tools", default=None)
+
+
+def _may_name(tool: str) -> bool:
+    """Whether a message may point the model at ``tool`` during the current call."""
+    shown = _SHOWN_TOOLS.get()
+    return shown is None or tool in shown
+
+
+def _sandbox_message(error: SandboxError) -> str:
+    """The sandbox's refusal, without its pointer to list_directory when the task hides it."""
+    text = str(error)
+    if text.endswith(_DIRECTORY_HINT) and not _may_name("list_directory"):
+        return text.removesuffix(_DIRECTORY_HINT)
+    return text
 _HINT_MAX_CHARS = 200
 
 
@@ -627,7 +652,7 @@ def _error_with_hint(
     one a nonexistent candidate gets: a hint for a sealed, denied, hidden,
     oversized or outside path would confirm that it exists.
     """
-    plain = f"Error: {error}"
+    plain = f"Error: {_sandbox_message(error)}"
     if not str(error).startswith(_NO_SUCH_FILE) or len(given) > _HINT_MAX_CHARS:
         return plain
     found = _STRAY_ARGS.fullmatch(given.strip())
@@ -657,7 +682,7 @@ def read_file(
         try:
             ranged_text = workspace.read_text_range(path, start_line, end_line)
         except SandboxError as exc:
-            return f"Error: {exc}"
+            return f"Error: {_sandbox_message(exc)}"
         except OSError as exc:
             return f"Error: could not read {path!r}: {exc.strerror or exc}"
         if len(ranged_text) > MAX_INTACT_READ_CHARS:
@@ -696,12 +721,28 @@ def read_file(
         if _TRUNCATION_PREFIX in text
         else f"{len(text):,} characters"
     )
-    return (
+    refusal = (
         f"Error: {shown} is {size_phrase}, too long to return in full. Reading the "
         f"start of it would not tell you what the rest contains. For a relevant section, "
         f"use read_file with JSON like {{\"path\":\"file.py\",\"start_line\":1,"
-        f"\"end_line\":20}}. For its size or line count, call file_info next ("
-        f"Action: file_info, Action Input: {shown}). Use search_text to locate relevant text."
+        f"\"end_line\":20}}."
+    )
+    if _may_name("file_info"):
+        refusal += (
+            f" For its size or line count, call file_info next ("
+            f"Action: file_info, Action Input: {shown})."
+        )
+    if _may_name("search_text"):
+        refusal += " Use search_text to locate relevant text."
+    return refusal
+
+
+def _no_readable_files_note() -> str:
+    """What ``search_text`` says when nothing under the path could be read."""
+    check = "Check it with list_directory or search" if _may_name("list_directory") else "Search"
+    return (
+        f"No readable files were found under this path. {check} from the workspace root '.'; "
+        "do not assume a source subdirectory."
     )
 
 
@@ -742,8 +783,7 @@ def search_text(  # noqa: PLR0912 - a guard per thing that can go wrong in a wal
     if not start.exists():
         return (
             f"No match for {needle!r} in {workspace.display(start)} (0 files searched). "
-            "No readable files were found under this path. Check it with list_directory "
-            "or search from the workspace root '.'; do not assume a source subdirectory."
+            + _no_readable_files_note()
         )
 
     matches: list[str] = []
@@ -795,8 +835,7 @@ def search_text(  # noqa: PLR0912 - a guard per thing that can go wrong in a wal
     if not matches and scanned == 0:
         return (
             f"No match for {needle!r} in {workspace.display(start)} (0 files searched). "
-            "No readable files were found under this path. Check it with list_directory "
-            "or search from the workspace root '.'; do not assume a source subdirectory."
+            + _no_readable_files_note()
         )
     if not matches:
         limit_note = " (file limit reached; results may be incomplete)" if file_limit_hit else ""
