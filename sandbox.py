@@ -52,6 +52,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
@@ -101,8 +102,34 @@ class FileFacts:
     binary: bool
 
 
+class SandboxErrorKind(StrEnum):
+    """Which refusal of the model's own input a :class:`SandboxError` is (proposal A v2, 1.2).
+
+    The raise site picks the kind; nothing reads it back from the text. ``UNCLASSIFIED`` is
+    every site a verified fixture cannot produce for a well-formed path (a byte, binary, link or
+    listing limit, an open the OS refused, the workspace root): a caller treats it as a fault.
+    The model never sees the kind, only the text, which is the same as before kinds existed.
+    """
+
+    REFUSED_PATH = "refused_path"
+    REFUSED_MISSING = "refused_missing"
+    REFUSED_DIRECTORY = "refused_directory"
+    REFUSED_RANGE = "refused_range"
+    UNCLASSIFIED = "unclassified"
+
+
 class SandboxError(ValueError):
-    """Raised when a path is outside the workspace or otherwise refused."""
+    """Raised when a path is outside the workspace or otherwise refused.
+
+    ``kind`` is keyword-only and does not change ``str(exc)`` or ``args``. Anything that is not
+    a :class:`SandboxErrorKind` is stored as ``UNCLASSIFIED``, so a wrong value fails closed.
+    """
+
+    def __init__(
+        self, *args: object, kind: SandboxErrorKind = SandboxErrorKind.UNCLASSIFIED
+    ) -> None:
+        super().__init__(*args)
+        self.kind = kind if type(kind) is SandboxErrorKind else SandboxErrorKind.UNCLASSIFIED
 
 
 @contextmanager
@@ -167,11 +194,13 @@ class Workspace:
         """
         raw = (candidate or "").strip().strip("\"'")
         if not raw:
-            raise SandboxError("no path given")
+            raise SandboxError("no path given", kind=SandboxErrorKind.REFUSED_PATH)
         if "\0" in raw:
-            raise SandboxError("path contains a null byte")
+            raise SandboxError("path contains a null byte", kind=SandboxErrorKind.REFUSED_PATH)
         if raw.startswith(("\\\\", "//")):
-            raise SandboxError("UNC and network paths are not allowed")
+            raise SandboxError(
+                "UNC and network paths are not allowed", kind=SandboxErrorKind.REFUSED_PATH
+            )
 
         # Resolve before testing: this is what turns a symlink or a '..' walk
         # into the real target, so the containment check cannot be fooled.
@@ -183,16 +212,25 @@ class Workspace:
         if not self._inside(resolved):
             raise SandboxError(
                 f"path is outside the workspace ({self.root}); "
-                "only files under it can be read"
+                "only files under it can be read",
+                kind=SandboxErrorKind.REFUSED_PATH,
             )
+        # Denied, hidden and credential-like share one kind, so a record never says which
+        # (no existence oracle, AGENTS 3.7).
         if self._is_denied(resolved):
-            raise SandboxError("that file is not readable by the agent")
+            raise SandboxError(
+                "that file is not readable by the agent", kind=SandboxErrorKind.REFUSED_PATH
+            )
         if self._is_hidden(resolved):
             raise SandboxError(
-                "hidden files and directories (anything starting with '.') are not readable"
+                "hidden files and directories (anything starting with '.') are not readable",
+                kind=SandboxErrorKind.REFUSED_PATH,
             )
         if resolved.name.lower() in DENIED_NAMES or resolved.suffix.lower() in DENIED_SUFFIXES:
-            raise SandboxError("that file looks like a credential and is not readable")
+            raise SandboxError(
+                "that file looks like a credential and is not readable",
+                kind=SandboxErrorKind.REFUSED_PATH,
+            )
         if resolved.is_file() and not self._has_single_link(resolved):
             raise SandboxError("hard-linked files are not readable by the agent")
         return resolved
@@ -266,9 +304,14 @@ class Workspace:
         """Return a file's text, or raise :class:`SandboxError`."""
         path = self.resolve(candidate)
         if path.is_dir():
-            raise SandboxError(f"{self.display(path)} is a directory; use list_directory")
+            raise SandboxError(
+                f"{self.display(path)} is a directory; use list_directory",
+                kind=SandboxErrorKind.REFUSED_DIRECTORY,
+            )
         if not path.is_file():
-            raise SandboxError(f"no such file: {self.display(path)}")
+            raise SandboxError(
+                f"no such file: {self.display(path)}", kind=SandboxErrorKind.REFUSED_MISSING
+            )
 
         with open_regular_file(path) as (handle, size):
             if size > self.max_file_bytes:
@@ -298,17 +341,28 @@ class Workspace:
     def read_text_range(self, candidate: str, start_line: int, end_line: int) -> str:
         """Return a bounded, numbered line range from an admitted text file."""
         if type(start_line) is not int or type(end_line) is not int:
-            raise SandboxError("line numbers must be integers")
+            raise SandboxError("line numbers must be integers", kind=SandboxErrorKind.REFUSED_RANGE)
         if start_line < 1 or end_line < start_line:
-            raise SandboxError("line range must start at 1 or later and end after its start")
+            raise SandboxError(
+                "line range must start at 1 or later and end after its start",
+                kind=SandboxErrorKind.REFUSED_RANGE,
+            )
         if end_line - start_line + 1 > MAX_READ_RANGE_LINES:
-            raise SandboxError(f"line range is too large (max {MAX_READ_RANGE_LINES} lines)")
+            raise SandboxError(
+                f"line range is too large (max {MAX_READ_RANGE_LINES} lines)",
+                kind=SandboxErrorKind.REFUSED_RANGE,
+            )
 
         path = self.resolve(candidate)
         if path.is_dir():
-            raise SandboxError(f"{self.display(path)} is a directory; use list_directory")
+            raise SandboxError(
+                f"{self.display(path)} is a directory; use list_directory",
+                kind=SandboxErrorKind.REFUSED_DIRECTORY,
+            )
         if not path.is_file():
-            raise SandboxError(f"no such file: {self.display(path)}")
+            raise SandboxError(
+                f"no such file: {self.display(path)}", kind=SandboxErrorKind.REFUSED_MISSING
+            )
 
         with open_regular_file(path) as (handle, size):
             if size > self.max_file_bytes:
@@ -330,7 +384,8 @@ class Workspace:
         if start_line > len(lines):
             raise SandboxError(
                 f"line {start_line} is beyond the end of {self.display(path)} "
-                f"({len(lines)} lines)"
+                f"({len(lines)} lines)",
+                kind=SandboxErrorKind.REFUSED_RANGE,
             )
 
         actual_end = min(end_line, len(lines))
@@ -344,7 +399,8 @@ class Workspace:
         if len(rendered) > self.max_read_chars:
             raise SandboxError(
                 f"requested lines from {self.display(path)} exceed the "
-                f"{self.max_read_chars}-character limit; request a narrower range"
+                f"{self.max_read_chars}-character limit; request a narrower range",
+                kind=SandboxErrorKind.REFUSED_RANGE,
             )
         return rendered
 
@@ -358,9 +414,14 @@ class Workspace:
         """
         path = self.resolve(candidate)
         if path.is_dir():
-            raise SandboxError(f"{self.display(path)} is a directory; use list_directory")
+            raise SandboxError(
+                f"{self.display(path)} is a directory; use list_directory",
+                kind=SandboxErrorKind.REFUSED_DIRECTORY,
+            )
         if not path.is_file():
-            raise SandboxError(f"no such file: {self.display(path)}")
+            raise SandboxError(
+                f"no such file: {self.display(path)}", kind=SandboxErrorKind.REFUSED_MISSING
+            )
 
         with open_regular_file(path) as (handle, size):
             if size > MAX_DESCRIBE_BYTES:
@@ -405,7 +466,9 @@ class Workspace:
         """Return the visible entries of a directory, directories first."""
         path = self.resolve(candidate or ".")
         if not path.is_dir():
-            raise SandboxError(f"not a directory: {self.display(path)}")
+            raise SandboxError(
+                f"not a directory: {self.display(path)}", kind=SandboxErrorKind.REFUSED_DIRECTORY
+            )
 
         entries: list[tuple[int, str, str]] = []
         entries_seen = 0
