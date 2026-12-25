@@ -1937,3 +1937,43 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
 - (b) Record that run 2 is comparable with run 1 only descriptively.
 - Optionally AIE's (B), the narrow allowlists, and (C), the M6a/T3 rule, from the analysis.
 - Then a new snapshot at the merged commit, a new `protocol_sha256` (the system prompt enters only through the commit), and a new freeze ruling.
+
+**Rulings 251-257 and cohort run 2 (2026-12-25, PM 07 chat; decision sheet `docs/pm/cohort-gates-2026-12-25.md`).**
+- **251** "ก. ยอมรับ": cohort prompts carry no worked example (no cohort task allows both `calculate` and `get_current_time`).
+- **252** "ก. บันทึกตามนี้": run 2 changes the catalogue, the rules, the examples and the observations together, so it is compared with run 1 descriptively only (contract line 101).
+- **253** "I choose ก.": run 2 is frozen without AIE's B (allowlists) and C (M6a/T3).
+- **254** "ก. Freeze เลย": run 2 is frozen at `f15811629e046c7ab27cb93b51f377266c7e51e3` in `.scratch/cohort-snapshot-2`. The owner accepted that `COHORT_ID` stays "pilot-react-baseline".
+  - **PM MEASURED:**
+    - the snapshot is clean;
+    - `protocol_sha256` is `3bbce07b…`, the same as run 1, as expected: the hash covers tasks and limits, and `grounding_cohort.py`, `eval_bank.py`, `run_cohort.py` and the reporter have an empty diff `463d9c3..f158116`;
+    - all 12 task prompts name exactly their own allowlist; 0 carry a worked example; the CLI prompt `3933d374…` is unchanged;
+    - the bank check is OK and the reporter is `94efb29e…`;
+    - one live read under the lock gave `digest_matches=yes`, `version_matches=yes`.
+  - AIE was not asked for a third hash re-computation because no input to it changed.
+- **Run 2** (owner "รันเลย"; pre-checks clean; keep-awake on), 07:35:48-07:37:15 UTC: `stopped_on=tool_error started=10 completed=6 failed=4`, exit 4.
+  - **Post-run (PM MEASURED):** the lock is removed, the snapshot is still `f158116` and clean, and the records folder holds 2 runs.
+  - **Frozen reporter** (in-memory freeze, short commit `f158116`, run 2 selected as the new run id): **INCOMPLETE**. Stop reason `tool_error`; G1, G3 and G4 failed. 10 trials started: tool-selection 3 correct and 1 tool_error; evidence-grounding 3 correct and 3 policy_violation. T1 not fired; T2 = 3; T8 fired. Output: `.scratch/pm-probe/report-run2.txt`.
+- **255** "ก. AIE 05 วิเคราะห์": AIE 05 analysed run 2 read-only (`.scratch/aie-threshold/ANALYSIS-run2.md`, sha256 `97116c33…bd92b`, PM checked).
+  - **Trial order:** trials 1-3 evidence-grounding/v1, 4-6 evidence-grounding/v2, 7-9 tool-selection/v1, 10 tool-selection/v2 r1. 26 of 36 trials never ran.
+  - **The tool error:** trial 10, `list_directory` ok, then `read_file` (allowed) returned an error three times, then the model abstained. Most likely not-found or is-a-directory; a long read was ruled out in memory. The cause is the model.
+  - **The 3 violations:** at step 2 after a successful read, the model asked for an UNREGISTERED name, recorded as "unknown"; no hidden tool was asked for.
+  - **H1 vs H2 stays open:** H1 is a format slip, H2 a name learned in fine-tuning. The PM checked the console, which holds only event names, not `tool_name`; AIE corrected its own claim.
+  - **[MAJOR]** Any `Error:` observation counts as `tool_error` and stops the cohort (`grounding_cohort.py:1137-1141`, `:1246-1248`, `:1794-1796`), but contract line 121 says "unexpected tool error". The PM read these lines.
+  - **[MINOR]** "unknown" hides whether a name was a format slip or an invented tool.
+- **256** "ก. AIE ร่าง A": AIE drafted `.scratch/aie-threshold/PROPOSAL-tool-errors.md` (sha256 `c0d8628a…`, PM checked).
+  - A model-caused refusal ends only a step; only a real fault stops the cohort.
+  - Each ending is typed at the code site, never matched on text, and it fails closed.
+  - A new `tool_fault` status; a `tool_ending` record list; a reporter v2 for run 3; a contract amendment drafted for lines 121 and 97.
+- **SAE 01 design review** (`.scratch/sae-review/REPORT-tool-errors-proposal.md`): CHANGES REQUESTED. SAE judged the core sound, with no fault-as-refusal path across 47 Windows path inputs.
+  - **[MAJOR] Back-compat:** the trial schema needs exact keys (`eval_records.py:608`, `SCHEMA_VERSION = 1`, PM confirmed), so adding `tool_ending` would make runs 1-2 unreadable, which breaks the frozen reporter and `delete --expired`. Fix: `SCHEMA_VERSION` 2 read alongside 1.
+  - **[MINOR]** `calculate`'s wrong-arity TypeError reaches the "raised" fault site. The PM reproduced it with `round(1,2,3)`.
+  - **[MINOR]** The `sandbox.py` line numbers in the proposal are off by one.
+  - SAE confirmed two open points: `APITimeoutError` reaches `AgentError`, and `validate_fixture` refuses links.
+  - SAE's view on the owner decisions: (a) amend the contract; (b) `tool_fault` with the schema fix; (c) accept after the fixes; (d) lean no; (e) a hash marker and a new `COHORT_ID`; (f) acceptable with the name length capped.
+- **257** "ก. AIE แก้ A": AIE is revising the proposal with SAE's fixes, as a proposal only.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `f158116`. Run snapshots: `.scratch/cohort-snapshot` (`463d9c3`, run 1) and `.scratch/cohort-snapshot-2` (`f158116`, run 2). There is no eval lock.
+**Next:**
+- the revised proposal A, then an SAE re-check;
+- the owner's decisions (a)-(f), the contract amendment, SE's implementation, SAE's second read, and re-freezing the reporter and snapshot;
+- run 3 on the owner's word.
