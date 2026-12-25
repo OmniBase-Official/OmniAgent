@@ -42,8 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import eval_records
 import grounding_cohort as cohort_module
 from eval_records import (
-    EVALUATION_TRIAL_KEYS,
-    EXECUTION_STATUSES,
+    EVALUATION_TRIAL_KEYS_V2,
+    EXECUTION_STATUSES_V2,
     ExpiredRunsError,
     RecordWriteError,
     RunPlan,
@@ -179,8 +179,8 @@ def test_the_writers_schema_and_the_harnesss_record_agree_on_their_words(tmp_pat
         observed=observed,
     )
 
-    assert set(record) == EVALUATION_TRIAL_KEYS
-    assert cohort_module._EXECUTION_STATUSES == EXECUTION_STATUSES
+    assert set(record) == EVALUATION_TRIAL_KEYS_V2
+    assert cohort_module._EXECUTION_STATUSES == EXECUTION_STATUSES_V2
 
 
 # --------------------------------------------------------------------------- #
@@ -221,6 +221,34 @@ def test_a_full_run_leaves_a_manifest_every_trial_and_an_outcome(tmp_path: Path)
     assert (outcome["started"], outcome["completed"], outcome["failed"]) == (6, 6, 0)
     assert (outcome["records_written"], outcome["withheld"]) == (6, 0)
     assert read_run(_the_run(recorder)).complete
+
+
+def test_the_harness_writes_schema_version_2_and_tool_fault_never_tool_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposal A v2, test 11: a tool that raises stops the run as ``tool_fault``, at version 2."""
+    import tools  # noqa: PLC0415 - the module whose tool is made to raise
+
+    def raises(*_: object, **__: object) -> str:
+        raise RuntimeError("the disk went away")
+
+    monkeypatch.setattr(tools, "read_file", raises)
+    repo = make_repo(tmp_path)
+    recorder = _recorder(repo)
+
+    result = _run(recorder, FakeOpenAI(replies=_grounded_script()), tasks=TASKS, repeats=1)
+
+    assert result.stopped_on == "tool_fault"
+    run = _the_run(recorder)
+    manifest = json.loads((run / "manifest.json").read_text(encoding="ascii"))
+    assert manifest["schema_version"] == 2
+    accepted = [line for line in _lines(recorder) if line["record_type"] == "evaluation_trial"]
+    assert [line["execution_status"] for line in accepted] == ["tool_fault"]
+    assert accepted[0]["tool_ending"] == ["fault"]
+    outcome = _outcome(recorder)
+    assert (outcome["schema_version"], outcome["stopped_on"]) == (2, "tool_fault")
+    for name in ("manifest.json", "trials.jsonl", "outcome.json"):
+        assert "tool_error" not in (run / name).read_text(encoding="ascii")
 
 
 def test_the_manifest_is_on_disk_before_the_first_request_is_made(tmp_path: Path) -> None:

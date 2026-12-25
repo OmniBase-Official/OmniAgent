@@ -336,6 +336,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "allowlist": ["read_file", "list_directory"],
         "tools": ["read_file"],
         "tool_status": ["ok"],
+        "tool_ending": ["ok"],
         "steps": 2,
         "execution_status": "completed",
         "answer_grounded": True,
@@ -1869,7 +1870,7 @@ def test_abstention_is_the_whole_answer_and_nothing_else(answer: str, expected: 
     [
         ("agent_error", False, True, True, False, "agent_error"),
         ("policy_violation", False, True, False, False, "policy_violation"),
-        ("tool_error", True, True, True, False, "tool_error"),
+        ("tool_fault", True, True, True, False, "tool_fault"),
         ("step_exhausted", True, False, True, False, "step_exhausted"),
         ("completed", False, True, False, False, "valid_abstention"),
         ("completed", True, True, False, False, "invalid_abstention"),
@@ -1918,7 +1919,7 @@ def test_an_unknown_execution_status_has_no_outcome() -> None:
     [
         (True, ("calculate",), ("error",), True, "agent_error"),
         (False, ("calculate",), ("error",), True, "policy_violation"),
-        (False, (), ("error",), True, "tool_error"),
+        (False, (), ("error",), True, "tool_fault"),
         (False, (), ("ok",), True, "step_exhausted"),
         (False, (), ("ok",), False, "completed"),
     ],
@@ -2582,9 +2583,9 @@ def test_a_tool_error_in_an_earlier_turn_marks_the_whole_trial(
     result, fake = _cohort(task, [missing, _says(0), _read_step(task), _says(1)], repeats=2)
 
     assert len(fake.calls) == 4
-    assert result.stopped_on == "tool_error"
+    assert result.stopped_on == "tool_fault"
     record = result.records[0]
-    assert record["execution_status"] == "tool_error"
+    assert record["execution_status"] == "tool_fault"
     assert record["tool_status"] == ["error", "ok"]
 
 
@@ -2964,7 +2965,7 @@ def test_no_fact_is_taken_from_a_failed_result(monkeypatch: pytest.MonkeyPatch) 
 
     record = _fact_record(monkeypatch, _call("read_file"))
 
-    assert record["execution_status"] == "tool_error"
+    assert record["execution_status"] == "tool_fault"
     assert record["intermediate_ok"] is False
 
 

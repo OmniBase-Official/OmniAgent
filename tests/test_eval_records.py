@@ -1097,7 +1097,7 @@ def test_the_outcome_counts_what_was_written_and_hashes_the_trial_file(tmp_path:
     assert run is not None
     outcome = json.loads((run / "outcome.json").read_text(encoding="ascii"))
     assert outcome == {
-        "schema_version": 1,
+        "schema_version": 2,
         "run_id": run.name,
         "ended_at": "2026-01-05T08:30:15Z",
         "stopped_on": None,

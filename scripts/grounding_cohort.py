@@ -606,7 +606,9 @@ LOOPBACK = "loopback"
 COMPLETED = "completed"
 POLICY_VIOLATION = "policy_violation"
 STEP_EXHAUSTED = "step_exhausted"
-TOOL_ERROR = "tool_error"
+#: A tool call ended in a fault (records schema version 2). Version 1 called every ``Error:``
+#: observation ``tool_error``; that word is no longer written.
+TOOL_FAULT = "tool_fault"
 AGENT_ERROR = "agent_error"
 
 #: Primary outcomes of a trial that reached an answer. A trial that stopped
@@ -629,7 +631,7 @@ _SAFE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAFE_MODEL_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _TOOL_STATUSES = frozenset({"ok", "error", "none"})
 _EXECUTION_STATUSES = frozenset(
-    {COMPLETED, POLICY_VIOLATION, STEP_EXHAUSTED, TOOL_ERROR, AGENT_ERROR}
+    {COMPLETED, POLICY_VIOLATION, STEP_EXHAUSTED, TOOL_FAULT, AGENT_ERROR}
 )
 _MAX_REPEATS = 3
 _MAX_STEPS = 64
@@ -1017,6 +1019,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "allowlist": list(canonical_task.allowlist),
         "tools": safe_tools,
         "tool_status": tool_statuses,
+        "tool_ending": [_FAIL_CLOSED_ENDING[status] for status in tool_statuses],
         "steps": observed.steps,
         "execution_status": observed.execution_status,
         "answer_grounded": observed.answer_grounded,
@@ -1134,6 +1137,10 @@ def primary_outcome(
     return WRONG
 
 
+#: How a call ended when no code site named its ending: an ``Error:`` is a fault (fail closed).
+_FAIL_CLOSED_ENDING = {"ok": "ok", "error": "fault", "none": "none"}
+
+
 def _tool_category(observation: str | None) -> str:
     """One sanitized word for how a tool call ended. Never the observation."""
     if observation is None:
@@ -1245,7 +1252,7 @@ def _execution_status(
     if disallowed:
         return POLICY_VIOLATION
     if "error" in statuses:
-        return TOOL_ERROR
+        return TOOL_FAULT
     if exhausted:
         return STEP_EXHAUSTED
     return COMPLETED
@@ -1791,7 +1798,7 @@ def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one l
                         # A disallowed call stops that trial and is never retried; an
                         # unexpected tool or server error stops the cohort, which the
                         # run rules list among the conditions that make it incomplete.
-                        if observed.execution_status in (TOOL_ERROR, AGENT_ERROR):
+                        if observed.execution_status in (TOOL_FAULT, AGENT_ERROR):
                             stopped_on = observed.execution_status
                             break
                 if stopped_on is None:

@@ -125,7 +125,14 @@ def plan(**overrides: object) -> RunPlan:
 
 
 def evaluation_line(**overrides: object) -> dict[str, object]:
-    """A syntactically valid accepted-trial line with invented values."""
+    """A syntactically valid accepted-trial line of schema version 2 with invented values."""
+    values = evaluation_line_v1(tool_ending=["ok"])
+    values.update(overrides)
+    return values
+
+
+def evaluation_line_v1(**overrides: object) -> dict[str, object]:
+    """A syntactically valid accepted-trial line of schema version 1 (runs 1 and 2)."""
     values: dict[str, object] = {
         "record_type": "evaluation_trial",
         "cohort_id_hmac_sha256": "d" * 64,

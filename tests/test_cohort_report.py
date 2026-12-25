@@ -24,12 +24,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import cohort_report as cr
+import eval_records
 from eval_records import RunRecorder
 
 from tests.records_support import (
     Clock,
     Entropy,
-    evaluation_line,
+    evaluation_line_v1,
     make_repo,
     plan,
     records_root,
@@ -90,7 +91,7 @@ def base_line(number: int, task_id: str, category: str, variant: str, repeat: in
         values["intermediate_ok"] = True
     if category == "abstention":
         values.update(primary_outcome="valid_abstention", abstained=True, answer_grounded=False)
-    return evaluation_line(**values)
+    return evaluation_line_v1(**values)
 
 
 def write_run(  # noqa: PLR0913 - one knob per thing a test changes
@@ -103,7 +104,34 @@ def write_run(  # noqa: PLR0913 - one knob per thing a test changes
     finish: dict[str, object] | None = None,
     finished: bool = True,
 ) -> tuple[Path, Path, str]:
-    """Write a 36-trial run through the real writer; ``change`` edits or drops each line."""
+    """Write a 36-trial run through the real writer; ``change`` edits or drops each line.
+
+    The frozen reporter reads schema version 1 runs (runs 1 and 2), so the writer is held at
+    version 1 here; the reader takes the version from the manifest it wrote.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_records, "SCHEMA_VERSION", 1)
+        return _write_run(
+            tmp_path,
+            change=change,
+            plan_overrides=plan_overrides,
+            observer=observer,
+            withheld=withheld,
+            finish=finish,
+            finished=finished,
+        )
+
+
+def _write_run(  # noqa: PLR0913 - one knob per thing a test changes
+    tmp_path: Path,
+    *,
+    change: Change | None,
+    plan_overrides: dict[str, object] | None,
+    observer: str,
+    withheld: tuple[dict[str, object], ...],
+    finish: dict[str, object] | None,
+    finished: bool,
+) -> tuple[Path, Path, str]:
     repo = make_repo(tmp_path)
     root = records_root(repo)
     recorder = RunRecorder(

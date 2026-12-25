@@ -43,7 +43,10 @@ from typing import Literal, Protocol
 
 PROJECT = Path(__file__).resolve().parent.parent
 
-SCHEMA_VERSION = 1
+#: The version every new run is written with. Version 1 is runs 1 and 2 (2026-12-25), read only.
+SCHEMA_VERSION = 2
+#: The versions a reader accepts. Each run is read against its own manifest's version.
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
 #: How long a run is kept, counted from the second it started.
 RETENTION_DAYS = 90
 
@@ -62,15 +65,22 @@ ROOT_PARTS = (".scratch", "eval-runs")
 ObserverKind = Literal["real", "fake"]
 _OBSERVER_KINDS = ("real", "fake")
 
-#: What a trial ended as; kept equal to the harness's own set by a test.
+#: What a trial ended as, in schema version 1. Frozen for runs 1 and 2: ``tool_error`` there
+#: means any ``Error:`` observation.
 EXECUTION_STATUSES = frozenset(
     {"completed", "policy_violation", "step_exhausted", "tool_error", "agent_error"}
+)
+#: What a trial ended as, in schema version 2; kept equal to the harness's own set by a test.
+#: ``tool_fault`` is a tool call that ended in a fault; a refusal of the model's input is not one.
+EXECUTION_STATUSES_V2 = frozenset(
+    {"completed", "policy_violation", "step_exhausted", "tool_fault", "agent_error"}
 )
 #: Why a trial that ran is not accepted. Fixed words, never a caught message.
 WITHHELD_REASONS = frozenset(
     {"model_drift", "runtime_drift", "model_unobservable", "fixture_drift", "invalid_trial_record"}
 )
-#: Why a run stopped early. ``None`` in ``outcome.json`` means it ran to the end.
+#: Why a run stopped early, in schema version 1. ``None`` in ``outcome.json`` means it ran to
+#: the end.
 STOP_REASONS = frozenset(
     {
         "revision_drift",
@@ -89,7 +99,11 @@ STOP_REASONS = frozenset(
     }
 )
 
-#: Exactly the keys of an accepted trial: the harness's record and its answer hashes.
+#: Why a run stopped early, in schema version 2: ``tool_fault`` in place of ``tool_error``.
+STOP_REASONS_V2 = (STOP_REASONS - {"tool_error"}) | {"tool_fault"}
+
+#: Exactly the keys of an accepted trial in schema version 1: the harness's record and its answer
+#: hashes.
 EVALUATION_TRIAL_KEYS = frozenset(
     {
         "record_type",
@@ -128,6 +142,44 @@ EVALUATION_TRIAL_KEYS = frozenset(
         "answer_sha256",
     }
 )
+
+#: Schema version 2 adds one key: how each tool call ended, one word per call.
+EVALUATION_TRIAL_KEYS_V2 = EVALUATION_TRIAL_KEYS | {"tool_ending"}
+
+#: The closed words of ``tool_ending`` (schema version 2). The code path that ends a call picks
+#: the word; it is never derived from the observation text, except that an ``Error:`` with no
+#: word set is ``fault`` (fail closed).
+TOOL_ENDINGS = frozenset(
+    {
+        "ok",
+        "refused_path",
+        "refused_missing",
+        "refused_directory",
+        "refused_range",
+        "refused_long_read",
+        "refused_argument",
+        "refused_input",
+        "policy_unknown_tool",
+        "policy_not_allowed",
+        "fault",
+        "none",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _SchemaTable:
+    """What one schema version allows: statuses, stop reasons and the accepted-trial keys."""
+
+    execution_statuses: frozenset[str]
+    stop_reasons: frozenset[str]
+    trial_keys: frozenset[str]
+
+
+_SCHEMA_TABLES: dict[int, _SchemaTable] = {
+    1: _SchemaTable(EXECUTION_STATUSES, STOP_REASONS, EVALUATION_TRIAL_KEYS),
+    2: _SchemaTable(EXECUTION_STATUSES_V2, STOP_REASONS_V2, EVALUATION_TRIAL_KEYS_V2),
+}
 
 _MANIFEST_KEYS = frozenset(
     {
@@ -525,6 +577,21 @@ def _parse_stamp(text: str) -> datetime:
         raise _schema_error() from None
 
 
+def _table(version: object) -> _SchemaTable:
+    """The table of a supported version. ``True`` equals 1 as a dict key, so the type is exact."""
+    if type(version) is not int or version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise _schema_error()
+    return _SCHEMA_TABLES[version]
+
+
+def _version(version: int | None) -> int:
+    """The version a check is made against: the caller's, or the one new runs are written with.
+
+    Read at call time, not bound when the module loads, so the writer follows ``SCHEMA_VERSION``.
+    """
+    return SCHEMA_VERSION if version is None else version
+
+
 def _exact_keys(value: object, keys: frozenset[str]) -> dict[str, object]:
     if type(value) is not dict or set(value) != keys:
         raise _schema_error()
@@ -547,7 +614,8 @@ def check_manifest(value: object) -> dict[str, object]:
     planned = manifest["planned_trials"]
     unanswerable = manifest["planned_unanswerable_trials"]
     checks = (
-        manifest["schema_version"] == SCHEMA_VERSION and type(manifest["schema_version"]) is int,
+        type(manifest["schema_version"]) is int
+        and manifest["schema_version"] in SUPPORTED_SCHEMA_VERSIONS,
         _is_str(manifest["run_id"], RUN_ID),
         _is_str(manifest["started_at"], _STAMP),
         _is_str(manifest["retain_until"], _STAMP),
@@ -605,19 +673,39 @@ def _shallow_values(line: Mapping[str, object]) -> None:
             # Not a dict, not a nested list: free text has nowhere to hide.
 
 
-def check_evaluation_trial(value: object) -> dict[str, object]:
-    """Return ``value`` if it is exactly an accepted trial, else raise ``RecordSchemaError``."""
-    line = _exact_keys(value, EVALUATION_TRIAL_KEYS)
+def _check_tool_ending(line: Mapping[str, object]) -> None:
+    """Schema version 2: one closed word per tool call, as many as ``tools`` has."""
+    endings = line["tool_ending"]
+    tools = line["tools"]
+    if (
+        type(endings) is not list
+        or type(tools) is not list
+        or len(endings) != len(tools)
+        or any(type(word) is not str or word not in TOOL_ENDINGS for word in endings)
+    ):
+        raise _schema_error()
+
+
+def check_evaluation_trial(value: object, *, version: int | None = None) -> dict[str, object]:
+    """Return ``value`` if it is exactly an accepted trial of ``version``, else raise.
+
+    ``version`` defaults to the one new runs are written with. A reader passes the version of
+    the run's own manifest, so a run is never read against another version's table.
+    """
+    table = _table(_version(version))
+    line = _exact_keys(value, table.trial_keys)
     _shallow_values(line)
     status = line["execution_status"]
     # A list or a dict has no place in a set lookup: it would raise TypeError, not refuse.
     if (
         line["record_type"] != "evaluation_trial"
         or type(status) is not str
-        or status not in EXECUTION_STATUSES
+        or status not in table.execution_statuses
     ):
         raise _schema_error()
     _check_hash_list(line["answer_sha256"], 1, _MAX_ANSWER_HASHES)
+    if "tool_ending" in table.trial_keys:
+        _check_tool_ending(line)
     return line
 
 
@@ -630,7 +718,8 @@ def _check_identity(line: Mapping[str, object]) -> None:
         raise _schema_error()
 
 
-def check_trial_started(value: object) -> dict[str, object]:
+def check_trial_started(value: object, *, version: int | None = None) -> dict[str, object]:
+    _table(_version(version))
     line = _exact_keys(value, frozenset({"record_type", "task_id", "variant", "repeat"}))
     if line["record_type"] != "trial_started":
         raise _schema_error()
@@ -638,7 +727,8 @@ def check_trial_started(value: object) -> dict[str, object]:
     return line
 
 
-def check_withheld_trial(value: object) -> dict[str, object]:
+def check_withheld_trial(value: object, *, version: int | None = None) -> dict[str, object]:
+    table = _table(_version(version))
     line = _exact_keys(
         value,
         frozenset(
@@ -659,7 +749,7 @@ def check_withheld_trial(value: object) -> dict[str, object]:
         line["record_type"] != "withheld_trial"
         or type(line["reason"]) is not str
         or line["reason"] not in WITHHELD_REASONS
-        or not (status is None or (type(status) is str and status in EXECUTION_STATUSES))
+        or not (status is None or (type(status) is str and status in table.execution_statuses))
         or not (allowed is None or type(allowed) is bool)
     ):
         raise _schema_error()
@@ -667,16 +757,23 @@ def check_withheld_trial(value: object) -> dict[str, object]:
     return line
 
 
-def check_outcome(value: object) -> dict[str, object]:
+def check_outcome(value: object, *, version: int | None = None) -> dict[str, object]:
+    """Return ``value`` if it is exactly an outcome of ``version``, else raise.
+
+    The outcome's own ``schema_version`` must be ``version``: a reader passes the manifest's, so
+    a run whose outcome names another version than its manifest is refused.
+    """
+    wanted = _version(version)
+    table = _table(wanted)
     outcome = _exact_keys(value, _OUTCOME_KEYS)
     stopped = outcome["stopped_on"]
     counts = ("started", "completed", "failed", "records_written", "withheld")
     if (
-        outcome["schema_version"] != SCHEMA_VERSION
-        or type(outcome["schema_version"]) is not int
+        type(outcome["schema_version"]) is not int
+        or outcome["schema_version"] != wanted
         or not _is_str(outcome["run_id"], RUN_ID)
         or not _is_str(outcome["ended_at"], _STAMP)
-        or not (stopped is None or (type(stopped) is str and stopped in STOP_REASONS))
+        or not (stopped is None or (type(stopped) is str and stopped in table.stop_reasons))
         or type(outcome["complete"]) is not bool
         or outcome["complete"] is not (stopped is None)
         or any(not _is_int(outcome[name], 0, 100_000) for name in counts)
@@ -686,20 +783,20 @@ def check_outcome(value: object) -> dict[str, object]:
     return outcome
 
 
-_LINE_CHECKS: dict[str, Callable[[object], dict[str, object]]] = {
+_LINE_CHECKS: dict[str, Callable[..., dict[str, object]]] = {
     "trial_started": check_trial_started,
     "evaluation_trial": check_evaluation_trial,
     "withheld_trial": check_withheld_trial,
 }
 
 
-def check_trial_line(value: object) -> dict[str, object]:
-    """Route a ``trials.jsonl`` line to the schema of its ``record_type``."""
+def check_trial_line(value: object, *, version: int | None = None) -> dict[str, object]:
+    """Route a ``trials.jsonl`` line to the schema of its ``record_type`` in ``version``."""
     kind = value.get("record_type") if type(value) is dict else None
     check = _LINE_CHECKS.get(kind) if type(kind) is str else None
     if check is None:
         raise _schema_error()
-    return check(value)
+    return check(value, version=_version(version))
 
 
 # --------------------------------------------------------------------------- #
@@ -945,10 +1042,10 @@ class RunRecorder:
             "variant": variant,
             "repeat": repeat,
         }
-        self._append(check_trial_started(line))
+        self._append(check_trial_started(line, version=SCHEMA_VERSION))
 
     def accepted(self, record: Mapping[str, object]) -> None:
-        self._append(check_evaluation_trial(dict(record)))
+        self._append(check_evaluation_trial(dict(record), version=SCHEMA_VERSION))
         self._written += 1
 
     def withheld(  # noqa: PLR0913 - one parameter per field of the line
@@ -970,7 +1067,7 @@ class RunRecorder:
             "execution_status": execution_status,
             "tools_within_allowlist": tools_within_allowlist,
         }
-        self._append(check_withheld_trial(line))
+        self._append(check_withheld_trial(line, version=SCHEMA_VERSION))
         self._withheld += 1
 
     def finish(self, *, stopped_on: str | None, started: int, completed: int, failed: int) -> None:
@@ -995,7 +1092,8 @@ class RunRecorder:
                 "withheld": self._withheld,
                 "trials_sha256": digest,
             }
-            _write_new_file(self._run / OUTCOME_NAME, _encode(check_outcome(outcome), indent=True))
+            checked = check_outcome(outcome, version=SCHEMA_VERSION)
+            _write_new_file(self._run / OUTCOME_NAME, _encode(checked, indent=True))
         except OSError:
             raise RecordWriteError("the outcome could not be written") from None
 
@@ -1066,14 +1164,22 @@ class RunReading:
 
 
 def read_run(run: Path) -> RunReading:
-    """Read a run folder back. A partial last line is reported, never repaired."""
+    """Read a run folder back. A partial last line is reported, never repaired.
+
+    Every line and the outcome are checked against the version the run's own manifest names,
+    so a version 1 run (runs 1 and 2) reads as it always did and a run mixing versions is a
+    schema error.
+    """
     manifest = read_manifest(run)
+    version = manifest["schema_version"]
+    if type(version) is not int:
+        raise RecordReadError("the manifest does not match its schema")
     data = _read_regular(run / TRIALS_NAME)
     raw_lines, truncated = _split_lines(data)
     lines: list[dict[str, object]] = []
     for raw in raw_lines:
         try:
-            lines.append(check_trial_line(_parse(raw)))
+            lines.append(check_trial_line(_parse(raw), version=version))
         except RecordSchemaError:
             raise RecordReadError("a trial line does not match its schema") from None
     interrupted = _count_interrupted(lines) + (1 if truncated and not _ends_open(lines) else 0)
@@ -1082,7 +1188,7 @@ def read_run(run: Path) -> RunReading:
     outcome_path = run / OUTCOME_NAME
     if outcome_path.exists() or outcome_path.is_symlink():
         try:
-            outcome = check_outcome(_parse(_read_regular(outcome_path)))
+            outcome = check_outcome(_parse(_read_regular(outcome_path)), version=version)
         except RecordSchemaError:
             raise RecordReadError("the outcome does not match its schema") from None
     if outcome is None:
