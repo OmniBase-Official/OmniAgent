@@ -1972,8 +1972,31 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
   - SAE's view on the owner decisions: (a) amend the contract; (b) `tool_fault` with the schema fix; (c) accept after the fixes; (d) lean no; (e) a hash marker and a new `COHORT_ID`; (f) acceptable with the name length capped.
 - **257** "ก. AIE แก้ A": AIE is revising the proposal with SAE's fixes, as a proposal only.
 
-**State (MEASURED 2026-12-25).** Integration and the main checkout are at `f158116`. Run snapshots: `.scratch/cohort-snapshot` (`463d9c3`, run 1) and `.scratch/cohort-snapshot-2` (`f158116`, run 2). There is no eval lock.
+**Rulings 258-264 and proposal A v2 (2026-12-25, PM 07 chat; decision sheet `docs/pm/cohort-gates-2026-12-25.md`).**
+- **Proposal A v2:** `.scratch/aie-threshold/PROPOSAL-tool-errors.md`, sha256 `11bd5f7b35b4dcdbdce3748cbc2f7c02b9796594f66095414863d704571501ca` (PM re-checked the hash before this entry).
+  - SAE 01 re-check (`.scratch/sae-review/REPORT-tool-errors-proposal.md`): **APPROVE for the owner's ruling.**
+  - One Low for SE: a complex result in `calculate` (for example `(-1)**0.5`) still raises TypeError at `tools.py:121` and `:144`. Fix: refuse it as "the result is not a real number" and add the 4 expressions to test 18.
+  - AIE's long-name Low, reproduced by SAE: an unregistered tool name over 128 characters triggers `invalid_trial_record`. Fix 1.3.6: map unregistered names to "unknown" first, then check the length.
+- **258** "ก. CLAUDE.md หลัก": SAE 01 edits root `CLAUDE.md:28` to name Thai for chat and English for code, documents, briefs, commits and pull request text.
+  - **Done (PM MEASURED):** branch `sae/claude-md-thai` at `0a11150`; PRs mntoyg #40 and OmniBase-Official #51 passed 5 of 5 checks each.
+  - On the owner's "Merge เมื่อผ่าน", integration was fast-forwarded `f158116..0a11150` on origin, then organization. The hook ran the gates on each push (pytest 3093 passed, 8 skipped).
+  - `ls-remote` is equal on both remotes, `ff_guard` printed nothing, and the main checkout is at `0a11150`. Both PRs show MERGED.
+- **259** "ก. แก้ contract" = decision (a): amend contract lines 121 and 97 with AIE's v2 drafts (a refusal is an `Error:` observation that a fixed code site marks as a refusal), with an amendment record in the file's style. SE applies the owner-approved text in the implementation branch; the PM checks it word for word against the v2 drafts.
+- **260** "ก. tool_fault ใหม่" = decision (b): schema v2 (run 3 on) uses a new `tool_fault` status for a real fault that stops the cohort. `tool_error` stays only in the v1 table, so runs 1-2 read unchanged. SE implements, schema slice first.
+- **261** "ก. ยอมรับ" = decision (c): accept table 1.2 v2. Refusals continue the trial; faults, including any untagged `Error:`, stop the cohort. Also included:
+  - the calculator's wrong-arity TypeError is a refusal;
+  - SAE's complex-result refusal (4 expressions added to test 18);
+  - fix 1.3.6, with test 19 covering exactly 129 characters and one very long name;
+  - a fuzz test that no model input reaches `tools.py:529`.
+- **262** "ก. ไม่ใส่" = decision (d): no extra guard for a not-found on the task's own subject file. `_verify_staged` already checks every fixture before each request, and a wrong model path stays a refusal.
+- **263** "ก. ใช่ ทั้งสอง" = decision (e): add a stop-rule version marker to `protocol_sha256`, so run 3's hash differs from runs 1-2, and run 3 uses `COHORT_ID = "pilot-react-run3"`. SE implements; AIE re-freezes.
+- **264** "ก. ใส่ B" = decision (f): include optional B, a content-free category for an unregistered tool name (`final-like` / `near-registered` / `other`). It is computed in memory and the name is never stored; names over 64 characters are `other`. AIE freezes the rule, SAE reviews, SE implements.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `0a11150`. Run snapshots: `.scratch/cohort-snapshot` (`463d9c3`, run 1) and `.scratch/cohort-snapshot-2` (`f158116`, run 2). There is no eval lock.
 **Next:**
-- the revised proposal A, then an SAE re-check;
-- the owner's decisions (a)-(f), the contract amendment, SE's implementation, SAE's second read, and re-freezing the reporter and snapshot;
-- run 3 on the owner's word.
+- AIE 05 freezes the B rule (ruling 264); SAE reviews it.
+- A fresh SE session cut from `0a11150` implements proposal v2 with rulings 259-264 and SAE's complex-result Low, schema slice first. Tests 1-19, each mutation-checked; no model run, no push.
+- PM verification, then SAE's second read, then push, PR and merge on the owner's word.
+- AIE writes reporter v2 and SAE reads it; the owner freezes its hash and the run 3 snapshot.
+- Run 3 on the owner's word.
+- Open owner question from SAE: whether root `AGENTS.md` gains the same chat-language line.
