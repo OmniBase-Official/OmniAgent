@@ -25,7 +25,8 @@ rule wins.
 ## Reports
 - End every report with the `QA:` line from `AGENTS.md` section 8. If your user-level instructions ask for a `Budget:`
   line, read the meter and never estimate it.
-- Use the owner's language in chat and English in code, documents and commit messages.
+- Reply to the owner in Thai in chat. Write code, code comments, documents, briefs, commit messages and pull request
+  text in English.
 - When you are unsure what the owner meant, ask one lettered question; each option names who would carry it out.
 
 ## When you are about to be fast
