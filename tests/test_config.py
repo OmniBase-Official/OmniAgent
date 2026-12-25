@@ -185,20 +185,26 @@ def test_env_file_is_bounded_and_accepts_the_exact_limit(tmp_path: Path) -> None
 
     assert read_env_file(path) == {"KEY": "value"}
 
-    # One byte over the limit, with the canary inside the bytes the reader
-    # holds, so an echo of the content (or its tail) would carry it.
-    canary = b"OVER_LIMIT_CANARY_Q7X"
-    over_limit = prefix + b"\n" + canary
-    path.write_bytes(over_limit + b" " * (MAX_CONFIG_BYTES + 1 - len(over_limit)))
+    # One byte over the limit. The reader holds all MAX_CONFIG_BYTES + 1 bytes,
+    # so a canary sits at the head and another ends at the last byte: an echo
+    # of the start or of the tail of the content would carry one of them.
+    head_canary = b"OVER_LIMIT_HEAD_CANARY_Q7X"
+    tail_canary = b"OVER_LIMIT_TAIL_CANARY_K4W"
+    head = prefix + b"\n" + head_canary + b"\n"
+    padding = b" " * (MAX_CONFIG_BYTES + 1 - len(head) - len(tail_canary))
+    path.write_bytes(head + padding + tail_canary)
     assert path.stat().st_size == MAX_CONFIG_BYTES + 1
-    assert canary.decode("ascii") not in str(path)
+    assert path.read_bytes().endswith(tail_canary)
+    for canary in (head_canary, tail_canary):
+        assert canary.decode("ascii") not in str(path)
     with pytest.raises(ConfigError) as caught:
         read_env_file(path)
 
     message = str(caught.value)
     assert f"{MAX_CONFIG_BYTES}-byte config limit" in message
     assert str(path) in message
-    assert canary.decode("ascii") not in message
+    assert head_canary.decode("ascii") not in message
+    assert tail_canary.decode("ascii") not in message
     assert prefix.decode("ascii") not in message
 
 
