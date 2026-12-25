@@ -1672,3 +1672,66 @@ Still open: the tool-error stop rule, the real model observer, and where `Expire
 **Still open before the cohort:**
 - the SAE re-read, then push, PR, merge, and the freeze ruling for the reporter hash;
 - the owner gates: the tool-error stop rule, the real model observer, `ExpiredRunsError` handling, the snapshot freeze, and the structured arm.
+
+**Rulings 243-244 (2026-12-25, PM 07 chat).**
+- **243** "ก. คงไว้": the tool-error stop rule stays as the contract has it. No amendment.
+- **244** "ก. Freeze เลย": the reporter is frozen at `aie/cohort-reporter` @ `ad1b239`, with the run book notes below.
+  - `scripts/cohort_report.py`, committed LF: sha256 `94efb29ee46d4554d6268cc5177132e7b8be79337c95c494626f2314085ca0ab`, blob `6722cd516eee67f1c6967bf8613e36958a4ffb3f`. This replaces `eb0642ec…` / `5a165f18…` from `87c9bb6`.
+  - `tests/test_cohort_report.py`, committed LF: sha256 `99211897153d685a147e38f25f733f646363bfe6c522f52d57bc86503c1f804c`.
+  - Run book note 1 (SAE I5): only exit 0 is a result. Every other exit code, 1 included, is read together with the printed lines.
+  - Run book note 2 (SAE I2): exits 2 and 5 mean T1 was not judged.
+  - I5 is not fixed. An import failure exits Python's 1. It needs a damaged tree, and the frozen hash plus the gates at the snapshot would expose one.
+  - The branch is still local. Push, PR and merge each need the owner's word.
+
+**Reporter review cycle, continued (2026-12-25).**
+- **SAE 01 re-read of `87c9bb6`** (`.scratch/sae-review/REPORT-reporter-2.md`): APPROVE. All 4 Low are closed, and Q1 and Q2 are answered. It raised 5 Info:
+  - I1: a widened allowlist hides T1. This follows the document.
+  - I2: the run book should say exits 2 and 5 mean T1 was not judged.
+  - I3: the 4.1 row sums hold on a complete run only.
+  - I4: a tool named `unknown` that ran, on a record whose allowlist is not a list, read unjudged (exit 4) instead of fired (exit 3).
+  - I5: an import failure exits 1.
+  - SAE's own evidence (REPORTED): an oracle over 11,094 combinations, 541 fuzzed records with 0 crashes and 0 leaks, and 10 of 10 mutations red.
+- Owner "ก. ให้ AIE 05 แก้ I4 ก่อน": AIE 05 fixed I4 in one commit, **`ad1b239`** on `87c9bb6`. `t1_judgement` now returns fired for a tool named `unknown` with status `ok` before it looks at the allowlist. The diff is 2 files, +31/-5.
+- **PM MEASURED at `ad1b239`** (`.scratch/pm-docs`, detached; `agent.__file__` inside it; every pytest run under the wrapper that refuses port 11434):
+  - Hashes match the values above. ruff clean. mypy win32 and linux: 86 files, clean.
+  - `tests/test_cohort_report.py`: 140 passed, 0 connections.
+  - A direct probe of 11 `t1_judgement` cases gave 0 mismatches. `unknown`+`ok` gives fired with allowlist None, a string, `[]` and `["unknown"]`. `unknown`+`error`+None stays unjudged. A clean record stays clear.
+  - Three planted faults each went red for the right reason: dropping the new guard, making the guard set doubtful instead, and `elif False`. File hash `5711e0fb…` was restored each time.
+  - Full pytest: 2838 passed, 8 skipped, 0 connections, 10 min 26 s. The hash was the same after the run.
+- **SAE 01 re-check of `ad1b239`:** APPROVE (REPORTED). The oracle went from 168 disagreements at `87c9bb6` (all of them I4) to 0. Removing the two new lines turned 4 tests red. SAE thinks I5 does not block the freeze.
+
+**SE 07 slice: test_config.py asserts and the httpx declaration (2026-12-25).** The owner picked this item in PM 07's chat. SE 07 runs in session `local_dac960ac-653e-4a89-aa23-b69ec82f32cb`, on LOCAL branch `se/config-asserts-httpx` cut from `260fcb4`, tree `.scratch/se-config-httpx`. Nothing is pushed.
+- **Commits:**
+  - `791a3d0` (test only) tightens the two weak asserts from C-CDX-12. The over-limit test gets a distinct canary and a `KEY=value` echo check. The three UTF-8 refusal tests get `0xff` and `position` checks on the message with the path removed.
+  - `ea06cb2` adds `httpx>=0.23.0,<1` to `pyproject.toml` and `requirements.txt`, the same range openai requires. SE 07 asked the owner in its own chat and reports the answer "A) อนุญาต". The PM saw the question being asked but not the answer text, so this is REPORTED. Nothing was installed (SE: `pip freeze` was byte-equal before and after).
+  - `c013f3c` (test only) puts a second canary at the tail of the over-limit file.
+- **PM finding [Low], reproduced at `ea06cb2` and fixed in `c013f3c`:**
+  - `791a3d0` moved the canary to the head of the file and padded the rest with spaces. A refusal that echoed the tail of the content was then no longer caught, although the old `Z` test did catch it.
+  - `_read_config_bytes` reads `MAX_CONFIG_BYTES + 1` bytes (`config.py:81`), so the last byte is held in memory. SE 07's earlier claim that the old `Z` could never be echoed was wrong, and SE 07 acknowledged it.
+- **PM MEASURED at `c013f3c`** (`.scratch/pm-docs`, detached, under the port guard):
+  - Diff from `260fcb4`: 3 files, +24/-3.
+  - ruff clean. mypy win32 and linux: 85 files, clean.
+  - `tests/test_config.py`: 74 passed, 0 connections.
+  - Four planted faults in `config.py`, compared with the `260fcb4` test:
+
+    | Planted fault | New test | Old test |
+    | --- | --- | --- |
+    | tail echo | red at the tail-canary assert | red |
+    | head echo | red at the `KEY=value` assert | green |
+    | lowercase `0xff` | 3 red | 3 green |
+    | `position` | 3 red | 3 green |
+
+    The hash `531ffa29…` was restored each time.
+  - Full pytest: 2698 passed, 8 skipped, 0 connections, 6 min 42 s.
+- **Open [Low] (SE 07, PM read):** `agent.py` imports `httpcore` directly (lines 30, 134 and 140), and `httpcore` is not declared either. The installed version is 1.0.9. A declaration line needs the owner's approval. It is not done.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `260fcb4`. Two verified LOCAL branches wait for the owner's push word:
+- `aie/cohort-reporter` @ `ad1b239`, frozen by ruling 244;
+- `se/config-asserts-httpx` @ `c013f3c`.
+
+There is no eval lock.
+**Still open before the cohort:**
+- push, PR and merge of the reporter;
+- the owner gates: the real model observer, `ExpiredRunsError` handling, the snapshot freeze (which now includes the reporter hash `94efb29e…`), and the structured arm.
+
+**Backlog added:** the `httpcore` declaration.
