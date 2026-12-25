@@ -169,7 +169,11 @@ returned as `Error: ...`.
 
 Declare a schema and a handler, then register them. The system prompt is
 generated from the registry, so the model learns the new tool and its argument
-names automatically:
+names automatically. An agent built with a task allowlist (`allowed_tools`) is
+shown only the tools it allows: its catalogue, its `Action` choices, its hard
+rules and its examples name no other tool. The CLI's agent has no allowlist and
+sees every tool. Showing a tool is not permission to call it; the dispatcher
+enforces the allowlist either way:
 
 ```python
 class ReverseTextArgs(ToolArgs):

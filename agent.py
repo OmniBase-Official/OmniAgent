@@ -247,7 +247,7 @@ def _same_bound_method(first: Callable[..., Any], second: Callable[..., Any]) ->
         and getattr(first, "__func__", None) is getattr(second, "__func__", None)
     )
 
-SYSTEM_PROMPT_TEMPLATE = """You are OmniAgent, a careful reasoning assistant that solves tasks by \
+_PROMPT_HEAD = """You are OmniAgent, a careful reasoning assistant that solves tasks by \
 thinking step by step and calling tools.
 
 AVAILABLE TOOLS
@@ -272,37 +272,70 @@ Thought: <one short sentence explaining that you are done>
 Final Answer: <the complete answer, written for the user>
 
 HARD RULES
-1. Never write an "Observation:" line yourself. The system writes it. Stop \
-immediately after "Action Input:".
-2. Emit at most ONE Action per reply.
-3. Every reply must begin with "Thought:".
-4. Every reply must contain either an "Action:" line or a "Final Answer:" line, \
-never both.
-5. Use "calculate" for EVERY arithmetic step, even easy ones. Do not compute in \
-your head.
-6. Use "get_current_time" whenever the answer depends on the current date, day \
-or time. You have no other way of knowing it.
-7. "Action Input" is the raw argument only -- write `2 + 2`, not \
-`calculate(2 + 2)`. For a tool that takes no arguments, write `none`.
-8. If an Observation starts with "Error:", read it and change your approach. \
-   If a full-file read is refused as too long, use read_file with a JSON object \
-   containing path, start_line, and end_line for the relevant section. Do not \
-   repeat the same full-file read or claim to have read content the tool refused.
-9. If the question needs no tool at all, answer immediately with Thought + \
-Final Answer.
-10. A short follow-up question is still a question. "Now divide that by 3" or \
-"And README.md?" gets the same Thought/Action/Action Input treatment as anything \
-else -- never a bare sentence, and never arithmetic done in your head just \
-because the conversation has warmed up.
-11. For multi-part requests, continue until all parts are answered. If tools or \
-    budget run out, say what remains unverified. Cover every deliverable and do \
-    not guess unsupported details.
-12. For code/config questions, inspect the identifier's declaration and uses. For \
-    CLI precedence, inspect `resolve()`'s ordered layer additions and merge loop; \
-    list every layer in source order, including optional layers. Use paths from `.` \
-    and do not repeat completed reads.
+"""
 
-WORKED EXAMPLE
+# The hard rules, in order. A rule that names a tool is shown only when the task allows that
+# tool (owner ruling 250), and the rules are numbered after that choice. With every tool
+# allowed they are the rules as they always were, byte for byte.
+_RULE_NO_OBSERVATION = (
+    'Never write an "Observation:" line yourself. The system writes it. Stop immediately '
+    'after "Action Input:".'
+)
+_RULE_ONE_ACTION = 'Emit at most ONE Action per reply.'
+_RULE_BEGIN_WITH_THOUGHT = 'Every reply must begin with "Thought:".'
+_RULE_ACTION_OR_ANSWER = (
+    'Every reply must contain either an "Action:" line or a "Final Answer:" line, never '
+    'both.'
+)
+_RULE_CALCULATE = (
+    'Use "calculate" for EVERY arithmetic step, even easy ones. Do not compute in your '
+    'head.'
+)
+_RULE_CURRENT_TIME = (
+    'Use "get_current_time" whenever the answer depends on the current date, day or '
+    'time. You have no other way of knowing it.'
+)
+_RULE_RAW_INPUT = (
+    '"Action Input" is the raw argument only -- write `2 + 2`, not `calculate(2 + 2)`. '
+    'For a tool that takes no arguments, write `none`.'
+)
+_RULE_ON_ERROR = 'If an Observation starts with "Error:", read it and change your approach.'
+_RULE_ON_ERROR_READ_FILE = (
+    '    If a full-file read is refused as too long, use read_file with a JSON object    '
+    'containing path, start_line, and end_line for the relevant section. Do not    '
+    'repeat the same full-file read or claim to have read content the tool refused.'
+)
+_RULE_NO_TOOL_NEEDED = (
+    'If the question needs no tool at all, answer immediately with Thought + Final '
+    'Answer.'
+)
+_RULE_FOLLOW_UPS = (
+    'A short follow-up question is still a question. "Now divide that by 3" or "And '
+    'README.md?" gets the same Thought/Action/Action Input treatment as anything else -- '
+    'never a bare sentence, and never arithmetic done in your head just because the '
+    'conversation has warmed up.'
+)
+_RULE_MULTI_PART = (
+    'For multi-part requests, continue until all parts are answered. If tools or     '
+    'budget run out, say what remains unverified. Cover every deliverable and do     not '
+    'guess unsupported details.'
+)
+_RULE_CODE_QUESTIONS = (
+    "For code/config questions, inspect the identifier's declaration and uses. For     "
+    "CLI precedence, inspect `resolve()`'s ordered layer additions and merge loop;     "
+    'list every layer in source order, including optional layers. Use paths from `.`     '
+    'and do not repeat completed reads.'
+)
+#: Rule 7 without its calculator example, for a task that does not allow ``calculate``.
+_RULE_RAW_INPUT_NEUTRAL = (
+    '"Action Input" is the raw argument only, never written as a call such as '
+    '`tool(argument)`. For a tool that takes no arguments, write `none`.'
+)
+
+#: Both worked examples use these two tools, and the second continues the first.
+_WORKED_EXAMPLE_TOOLS = frozenset({"calculate", "get_current_time"})
+
+_WORKED_EXAMPLES = """WORKED EXAMPLE
 
 Question: What is 15% of 240, and what day is it today?
 Thought: I need the percentage first, so I will use the calculator.
@@ -327,6 +360,55 @@ Observation: 36 / 2 = 18
 Thought: I have the answer.
 Final Answer: Half of 36 is 18.
 """
+
+
+def _hard_rules(allowed: Collection[str]) -> list[str]:
+    """The hard rules for a task that allows ``allowed``, naming no other tool."""
+    rules = [
+        _RULE_NO_OBSERVATION,
+        _RULE_ONE_ACTION,
+        _RULE_BEGIN_WITH_THOUGHT,
+        _RULE_ACTION_OR_ANSWER,
+    ]
+    if "calculate" in allowed:
+        rules.append(_RULE_CALCULATE)
+    if "get_current_time" in allowed:
+        rules.append(_RULE_CURRENT_TIME)
+    rules.append(_RULE_RAW_INPUT if "calculate" in allowed else _RULE_RAW_INPUT_NEUTRAL)
+    rules.append(_RULE_ON_ERROR + (_RULE_ON_ERROR_READ_FILE if "read_file" in allowed else ""))
+    rules += [_RULE_NO_TOOL_NEEDED, _RULE_FOLLOW_UPS, _RULE_MULTI_PART, _RULE_CODE_QUESTIONS]
+    return rules
+
+
+def _numbered(rules: list[str]) -> str:
+    return "".join(f"{number}. {rule}\n" for number, rule in enumerate(rules, start=1))
+
+
+#: The prompt of an agent that allows every tool, with ``{tools}`` and ``{tool_names}`` to fill.
+#: ``dataset_provenance`` renders it the same way to fingerprint collected data.
+SYSTEM_PROMPT_TEMPLATE = (
+    _PROMPT_HEAD + _numbered(_hard_rules(FIXED_TOOL_ALLOWLIST)) + "\n" + _WORKED_EXAMPLES
+)
+
+
+def render_system_prompt(allowed_tools: Collection[str] | None = None) -> str:
+    """The system prompt for an agent that allows ``allowed_tools``.
+
+    ``None`` (the CLI's agent, no task allowlist) renders :data:`SYSTEM_PROMPT_TEMPLATE` with the
+    whole catalogue, as before. A task allowlist renders only its tools, in registry order: the
+    catalogue, the ``Action`` choice list, the descriptions, the hard rules and the worked examples
+    name no tool the task does not allow (owner ruling 250). Showing fewer tools authorizes
+    nothing: the dispatcher still refuses any tool outside the allowlist.
+    """
+    if allowed_tools is None:
+        return SYSTEM_PROMPT_TEMPLATE.format(tools=describe_tools(), tool_names=tool_names())
+    allowed = frozenset(allowed_tools) & FIXED_TOOL_ALLOWLIST
+    prompt = _PROMPT_HEAD.format(
+        tools=describe_tools(allowed) or "(none)", tool_names=tool_names(allowed) or "(none)"
+    ) + _numbered(_hard_rules(allowed))
+    if allowed >= _WORKED_EXAMPLE_TOOLS:
+        prompt += "\n" + _WORKED_EXAMPLES
+    return prompt
 
 # Parsing patterns. DOTALL on the tail captures multi-line inputs/answers.
 _FINAL_ANSWER_RE = re.compile(r"Final\s*Answer\s*:\s*(.*)", re.IGNORECASE | re.DOTALL)
@@ -810,8 +892,10 @@ class ReActAgent:
         # What a message or log may say about the endpoint: its classification,
         # never the configured URL.
         self._endpoint_class = validate_openai_client_endpoint(self.client)
-        self.system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
-            tools=describe_tools(), tool_names=tool_names()
+        # The model is shown only the tools this agent allows (owner ruling 250). That is not
+        # authorization: the dispatcher below still refuses anything outside the allowlist.
+        self.system_prompt = render_system_prompt(
+            None if allowed_tools is None else self.allowed_tools
         )
         # Long-term memory: only user questions and final answers, so the
         # scratchpad from an earlier turn never pollutes the next one.

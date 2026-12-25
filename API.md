@@ -27,3 +27,5 @@ This release defines a CLI interface. A stable Python import API is not yet prom
 | `inspect_config_precedence` | `inspect_config_precedence(path: str) -> str` | `tools.py:inspect_config_precedence` |
 
 The registry is `tools.py:TOOLS`; the frozen tool list is also recorded in [the agentic contract](docs/architecture/security/agentic-mvp-contract-2026-11-03.md).
+
+The system prompt is `agent.render_system_prompt(allowed_tools=None)`. With no allowlist (the CLI's agent) it lists every registered tool, as `SYSTEM_PROMPT_TEMPLATE` filled with `tools.describe_tools()` and `tools.tool_names()`. With a task allowlist it lists only those tools, in registry order, and its hard rules, worked examples and tool descriptions name no other tool (`describe_tools(allowed)`, `tool_names(allowed)`). The prompt's catalogue is not authorization: the dispatcher refuses any tool outside the allowlist.

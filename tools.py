@@ -20,7 +20,7 @@ import math
 import operator
 import re
 import tomllib
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -342,14 +342,27 @@ def _describe_fields(tool: Tool[Any]) -> str:
     return "\n".join(lines)
 
 
-def describe_tools() -> str:
+def _description(tool: Tool[Any], allowed: Collection[str] | None) -> str:
+    """A tool's description, naming no tool outside ``allowed`` (owner ruling 250)."""
+    describer = _DESCRIBERS.get(tool.name)
+    if allowed is None or describer is None:
+        return tool.description
+    return describer(frozenset(allowed))
+
+
+def describe_tools(allowed: Collection[str] | None = None) -> str:
     """Render the tool catalogue for injection into the system prompt.
 
     Generated from the schemas, so the prompt cannot drift away from the code.
+    ``allowed`` (a task's allowlist) keeps only those tools, in registry order, and words
+    each description so that it names no other tool. ``None`` renders every tool with its
+    registered description, the catalogue as it was before allowlists shaped it.
     """
     blocks = []
     for tool in TOOLS.values():
-        block = f"- {tool.signature}\n  {tool.description}"
+        if allowed is not None and tool.name not in allowed:
+            continue
+        block = f"- {tool.signature}\n  {_description(tool, allowed)}"
         fields = _describe_fields(tool)
         if fields:
             block += f"\n  Arguments:\n{fields}"
@@ -362,8 +375,9 @@ def describe_tools() -> str:
     return "\n".join(blocks)
 
 
-def tool_names() -> str:
-    return ", ".join(TOOLS)
+def tool_names(allowed: Collection[str] | None = None) -> str:
+    """The registered names, in registry order; with ``allowed``, only those."""
+    return ", ".join(name for name in TOOLS if allowed is None or name in allowed)
 
 
 # --------------------------------------------------------------------------- #
@@ -1290,12 +1304,47 @@ def _run_config_precedence(args: ConfigPrecedenceArgs) -> str:
     return inspect_config_precedence(args.path)
 
 
+# Two descriptions point at other tools. A task's prompt must not name a tool the task does not
+# allow (owner ruling 250), so each is rendered from the allowlist; with every tool allowed it is
+# the registered description, byte for byte, because the registered one is built the same way.
+
+
+def _file_info_description(allowed: Set[str]) -> str:
+    head = "Report bytes, line count, and first/last lines WITHOUT returning the file. "
+    if "read_file" in allowed:
+        return head + (
+            "Use this, not read_file, for size/length/edge-line questions; read_file for contents."
+        )
+    return head + "Use this for size/length/edge-line questions."
+
+
+def _read_file_description(allowed: Set[str]) -> str:
+    pointers = [
+        text
+        for name, text in (
+            ("file_info", "file_info for size facts"),
+            ("search_text", "search_text to locate text"),
+        )
+        if name in allowed
+    ]
+    return (
+        "Read workspace text with line numbers. For long files, use JSON path, "
+        "start_line, and end_line to read at most 100 relevant lines; oversized full "
+        "reads are refused, not shortened. "
+        + (f"Use {' and '.join(pointers)}. " if pointers else "")
+        + "Outside paths, hidden files, hard links, and credentials are refused."
+    )
+
+
+_DESCRIBERS: dict[str, Callable[[Set[str]], str]] = {
+    "file_info": _file_info_description,
+    "read_file": _read_file_description,
+}
+
+
 TOOLS["file_info"] = Tool(
     name="file_info",
-    description=(
-        "Report bytes, line count, and first/last lines WITHOUT returning the file. "
-        "Use this, not read_file, for size/length/edge-line questions; read_file for contents."
-    ),
+    description=_file_info_description(FIXED_TOOL_ALLOWLIST),
     args_model=FileInfoArgs,
     run=_run_file_info,
     example="README.md",
@@ -1314,12 +1363,7 @@ TOOLS["inspect_config_precedence"] = Tool(
 
 TOOLS["read_file"] = Tool(
     name="read_file",
-    description=(
-        "Read workspace text with line numbers. For long files, use JSON path, "
-        "start_line, and end_line to read at most 100 relevant lines; oversized full "
-        "reads are refused, not shortened. Use file_info for size facts and search_text "
-        "to locate text. Outside paths, hidden files, hard links, and credentials are refused."
-    ),
+    description=_read_file_description(FIXED_TOOL_ALLOWLIST),
     args_model=ReadFileArgs,
     run=_run_read_file,
     example="README.md",
