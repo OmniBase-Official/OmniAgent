@@ -162,15 +162,20 @@ def _failure(error: Exception) -> Stop:
 
 def _get_json(client: httpx.Client, url: str) -> dict[str, Any]:
     try:
-        response = client.get(url)
+        with client.stream("GET", url) as response:
+            if response.status_code != httpx.codes.OK:
+                raise Stop(
+                    f"failed: the server answered HTTP {int(response.status_code)}", EXIT_FAILED
+                )
+            content = bytearray()
+            for chunk in response.iter_bytes(chunk_size=MAX_BODY_BYTES + 1):
+                content.extend(chunk)
+                if len(content) > MAX_BODY_BYTES:
+                    raise Stop("failed: the server's reply was not understood", EXIT_FAILED)
     except (httpx.HTTPError, EndpointPolicyError, OSError) as error:
         raise _failure(error) from None
-    if response.status_code != httpx.codes.OK:
-        raise Stop(f"failed: the server answered HTTP {int(response.status_code)}", EXIT_FAILED)
-    if len(response.content) > MAX_BODY_BYTES:
-        raise Stop("failed: the server's reply was not understood", EXIT_FAILED)
     try:
-        body = response.json()
+        body = json.loads(content)
     except ValueError:
         body = None
     if not isinstance(body, dict):
