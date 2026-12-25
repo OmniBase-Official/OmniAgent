@@ -1624,3 +1624,51 @@ Still open: the tool-error stop rule, the real model observer, and where `Expire
 - The reporter (ruling 236): AIE writes it, SAE reads it.
 - Owner gates: the tool-error stop rule, the real model observer, where `ExpiredRunsError` is handled, and the snapshot freeze. The proposal's section 3.4 shows how each affects the metrics.
 - Whether a structured-call arm is planned.
+
+**Rulings 239-242 (2026-12-24/25, PM 07 chat).**
+- **239** "ก. แสดงทุก trigger": an incomplete run still lists every trigger. This was AIE 05's choice (b); the owner approved it.
+- **240** "ให้ AIE 05 เขียน": AIE 05 writes the reporter.
+- **241** "ให้ AIE 05 แก้": AIE 05 fixes SAE 01's Low findings before the hash is frozen.
+- **242** "ข." (clean-up), followed by the owner's own runs of blocks A-D, then "run it for me" for the leftover log files.
+
+**Pilot reporter (ruling 236), NOT merged and NOT frozen.**
+- Branch and location: AIE 05, LOCAL branch `aie/cohort-reporter`, tree `.scratch/aie-reporter`, cut from integration `260fcb4`.
+- Files: `scripts/cohort_report.py` and `tests/test_cohort_report.py`, new files only. Nothing is pushed.
+- What it does:
+  - It reads a run only through `check_records_root`, `refuse_links` and `read_run`. It never opens the bank.
+  - It prints fixed words, counts, the contract's category names and stop words.
+  - Denominators are frozen constants. A mismatch fails gate G4.
+  - An incomplete run shows counts, the outcome table and the stop reason, with no rates (ruling 235).
+  - A complete run shows M1-M7 as `k/n`, with `null (k=0, n=0)` for an empty denominator, plus the task-level Clopper-Pearson envelope.
+  - Its freeze record is a JSON file. G5 and G6 are PM statements.
+- First commit `d13eb76` (committed LF sha256 `2d1ac4a5…`).
+  - PM MEASURED, under a wrapper that refuses every connection to port 11434: ruff and mypy (win32, linux) clean; full pytest 2797 passed with 0 connections. Clopper-Pearson values match standard tables (24/30 gives 0.6143-0.9229). Five planted faults went red.
+  - **SAE 01 second read** (`.scratch/sae-review/REPORT-reporter.md`): CHANGES REQUESTED, 4 Low, 0 Critical/High/Medium. The counting matches PROPOSAL.md exactly, and AIE's choices (a)-(d) are sound.
+  - **PM reproduced Low 1** (MEASURED): one non-string item in `tools` turned a disallowed `ok` tool from T1=True to T1=False.
+  - **PM reproduced Low 2** (MEASURED): the freeze file accepted a duplicate `timeout_seconds` (last value wins), and a 400-digit integer raised an uncaught `OverflowError`.
+- Fix commit **`87c9bb6`**. **New values to freeze:**
+  - `scripts/cohort_report.py`, committed LF: sha256 `eb0642ec527d67422fe9cf2ff49bf7e95f2586eda1f93854f84e8cee198edc48`, blob `5a165f18e114123a1819dec8e4338e9684e4e877`.
+  - Test file: sha256 `8c7127c3eec164ba12953679ba07f9adcf4225a18b7cb72fac0e7ae0baa831b2`.
+- What the fix does:
+  - `t1_judgement` returns fired, unjudged or clear, and fails closed.
+  - Exit codes: 0 complete, 1 incomplete, 2 unreadable, 3 T1, 4 T1 unjudged, 5 crash.
+  - Duplicate freeze keys are refused, and the timeout must be exactly 180.0 (ruling 237).
+  - The wording now follows PROPOSAL.md. Stricter checks are listed in the module docstring.
+- PM MEASURED on the fix, under the guard:
+  - Hashes match. ruff and mypy are clean. Full pytest 2833 passed with 0 connections.
+  - PM's Low 1 probe now gives fired, unjudged and clear as intended. Duplicate keys, a 400-digit timeout and a 120.0 timeout are refused.
+  - Five planted faults went red.
+- **SAE 01's re-read of `87c9bb6` was still in progress when this entry was written** (target `.scratch/sae-review/REPORT-reporter-2.md`).
+
+**Clean-up, 2026-12-25.** PM made a read-only inventory and wrote commands to the local file `docs/pm/cleanup-2026-12-25-commands.md`. The owner ran blocks A-D. PM MEASURED the results afterwards:
+- **Block A:** 28 merged, clean worktrees under `.scratch` were removed. Two of them failed with "Filename too long" (pytest artefacts with paths of 342-357 characters). Git had already unregistered them. The owner removed the rest with `Remove-Item -LiteralPath "\\?\…"`, then ran `git worktree prune`. 50 worktrees remain registered.
+- **Block B:** merged local branches were deleted. Four remain: three are checked out in dirty Codex worktrees, and `pm/merge-codex-20261207` tracks an upstream branch.
+- **Block C:** 12 merged branches are gone from **both** remotes: `pm/readme-open-source`, `se/slice5-run-records`, `se/pr23-lows`, `se/slice5-sae-lows`, `se/contract-retention-90d`, `se/canary-e2e`, `se/canary-e2e-2`, `se/records-i3-i4`, `se/records-i1-i2-i5`, `se/capability-probe`, `sae/cleanup-docs-20261212`, `codex/package-readiness-20261222`. On both remotes `main`, integration (`260fcb4`) and `pm/verify-brief16` are unchanged.
+- **Block D:** every `.scratch/pytest-*` folder, plus `se-slice5-tmp`, `se-slice5-tmp-linux` and `old180`, was removed (about 0.7 GB). At the owner's request, PM then deleted 25 leftover `pytest-*` output files dated 2026-11-28 (17 `.txt` and 8 `.xml`), one by one and not recursively.
+- **Kept:** `pm-docs`, `pm-b16`, `pm-probe`, `aie-reporter`, `sae-reporter2`, `aie-bank` (with branch `aie/slice4-bank`, never pushed), `aie-bank-sealed`, `aie-threshold`, `sae-review`, `linux-venv` and `private-rules-backup-20261126`.
+- **Still waiting for the owner:** 15 worktrees with uncommitted changes, the clean worktrees that were never merged, and about 20 folders whose purpose is unknown.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `260fcb4` on both remotes. `main` is unchanged. There is no eval lock. The `export_dataset.py` line is untouched.
+**Still open before the cohort:**
+- the SAE re-read, then push, PR, merge, and the freeze ruling for the reporter hash;
+- the owner gates: the tool-error stop rule, the real model observer, `ExpiredRunsError` handling, the snapshot freeze, and the structured arm.
