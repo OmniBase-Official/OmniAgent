@@ -185,8 +185,13 @@ def test_env_file_is_bounded_and_accepts_the_exact_limit(tmp_path: Path) -> None
 
     assert read_env_file(path) == {"KEY": "value"}
 
-    canary = b"Z"
-    path.write_bytes(path.read_bytes() + canary)
+    # One byte over the limit, with the canary inside the bytes the reader
+    # holds, so an echo of the content (or its tail) would carry it.
+    canary = b"OVER_LIMIT_CANARY_Q7X"
+    over_limit = prefix + b"\n" + canary
+    path.write_bytes(over_limit + b" " * (MAX_CONFIG_BYTES + 1 - len(over_limit)))
+    assert path.stat().st_size == MAX_CONFIG_BYTES + 1
+    assert canary.decode("ascii") not in str(path)
     with pytest.raises(ConfigError) as caught:
         read_env_file(path)
 
@@ -194,6 +199,7 @@ def test_env_file_is_bounded_and_accepts_the_exact_limit(tmp_path: Path) -> None
     assert f"{MAX_CONFIG_BYTES}-byte config limit" in message
     assert str(path) in message
     assert canary.decode("ascii") not in message
+    assert prefix.decode("ascii") not in message
 
 
 def test_env_file_checks_the_open_descriptor_type(
@@ -238,6 +244,10 @@ def test_config_readers_refuse_invalid_utf8_without_echoing_bytes(
     assert "UTF8_CONTENT_CANARY" not in message
     assert "\xff" not in message
     assert "can't decode" not in message
+    # The text form a UnicodeDecodeError gives: the byte as hex and its offset.
+    residue = message.replace(str(path), "")
+    assert "0xff" not in residue.lower()
+    assert "position" not in residue.lower()
     assert caught.value.__suppress_context__
 
 
@@ -253,6 +263,9 @@ def test_print_config_reports_invalid_utf8_without_a_traceback(
     assert "is not valid UTF-8" in output.out
     assert "Traceback" not in output.out + output.err
     assert "PRINT_CONFIG_CANARY" not in output.out + output.err
+    residue = (output.out + output.err).replace(str(path), "")
+    assert "0xff" not in residue.lower()
+    assert "position" not in residue.lower()
 
 
 @pytest.mark.parametrize(
