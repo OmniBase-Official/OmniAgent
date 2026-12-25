@@ -12,6 +12,7 @@ the proposal names them. Every workspace is made under ``tmp_path``.
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 from collections.abc import Callable
@@ -123,6 +124,21 @@ def _call_122(tmp: Path, mp: pytest.MonkeyPatch) -> object:
 def _call_124(tmp: Path, _: pytest.MonkeyPatch) -> object:
     with sandbox.open_regular_file(_hard_link(tmp)):
         return None
+
+
+def _call_name_too_long(tmp: Path, mp: pytest.MonkeyPatch) -> object:
+    """POSIX reports a name longer than the filesystem allows as ENAMETOOLONG, which pathlib
+    raises from ``is_file`` (Windows' invalid-name error it reads as absent instead)."""
+    real = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if len(path.name) > 255:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return real(path)
+
+    ws = _ws(tmp)
+    mp.setattr(Path, "is_file", is_file)
+    return ws.resolve("x" * 300)
 
 
 def _call_158(tmp: Path, _: pytest.MonkeyPatch) -> object:
@@ -246,6 +262,13 @@ SITES = (
         PATH,
         _plain(lambda ws: ws.resolve("key.pem")),
         lambda _: "that file looks like a credential and is not readable",
+    ),
+    Site(
+        196,
+        "name too long",
+        MISSING,
+        _call_name_too_long,
+        lambda _: "no such file: " + "x" * 300,
     ),
     Site(
         197,

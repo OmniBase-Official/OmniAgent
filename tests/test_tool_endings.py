@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import json
 import math
 import os
@@ -272,6 +273,36 @@ def test_a_byte_limit_a_verified_fixture_cannot_hit_is_a_fault(root: Path) -> No
     size = (root / "a.txt").stat().st_size
     assert result.text == f"Error: a.txt is {size} bytes, over the 3-byte limit"
     assert result.ending is ToolEnding.FAULT
+
+
+@pytest.mark.parametrize(
+    ("tool", "given"),
+    [
+        ("read_file", "x" * 300),
+        ("read_file", json.dumps({"path": "x" * 300, "start_line": 1, "end_line": 2})),
+        ("list_directory", "x" * 300),
+        ("file_info", "x" * 300),
+        ("search_text", json.dumps({"query": "a", "path": "x" * 300})),
+    ],
+)
+def test_a_name_too_long_for_the_filesystem_is_a_refusal_not_a_fault(
+    root: Path, monkeypatch: pytest.MonkeyPatch, tool: str, given: str
+) -> None:
+    """Hosted CI, Linux, 2026-12-25: ENAMETOOLONG escaped the sandbox, so a model-written path
+    crashed ``search_text`` and was a fault for the other tools. Injected here as the OS gives it
+    on POSIX; Windows reports the same name as absent, and gets the same refusal text."""
+    del root
+    real = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if len(path.name) > 255:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    result = dispatch(tool, given)
+    assert result.text == "Error: no such file: " + "x" * 300
+    assert result.ending is ToolEnding.REFUSED_MISSING
 
 
 def test_a_hard_linked_file_is_a_fault(root: Path) -> None:

@@ -46,6 +46,7 @@ renames or deletes -- these tools are read-only by construction.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from collections.abc import Iterator
@@ -231,7 +232,19 @@ class Workspace:
                 "that file looks like a credential and is not readable",
                 kind=SandboxErrorKind.REFUSED_PATH,
             )
-        if resolved.is_file() and not self._has_single_link(resolved):
+        try:
+            is_file = resolved.is_file()
+        except OSError as exc:
+            # A name longer than the filesystem allows cannot exist. POSIX reports it as
+            # ENAMETOOLONG, which pathlib raises; Windows' invalid-name error pathlib already
+            # reads as absent. Both end as the same refusal, with the text a missing file gets.
+            if exc.errno == errno.ENAMETOOLONG:
+                raise SandboxError(
+                    f"no such file: {self.display(resolved)}",
+                    kind=SandboxErrorKind.REFUSED_MISSING,
+                ) from None
+            raise
+        if is_file and not self._has_single_link(resolved):
             raise SandboxError("hard-linked files are not readable by the agent")
         return resolved
 
