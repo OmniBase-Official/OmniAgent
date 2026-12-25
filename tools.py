@@ -8,6 +8,11 @@ actually produce -- a bare value, a JSON object, or nothing.
 Dispatch never raises: bad arguments and crashing tools both come back as an
 ``Error: ...`` string, which the agent reads as an Observation and can recover
 from.
+
+Every call also ends in exactly one :class:`ToolEnding`, picked by the code path
+that ended it and never read from the text (proposal A v2). A refusal of the
+model's own input is marked where it is returned; an ``Error:`` that no site
+marked is a ``fault`` (fail closed). The model sees the same text either way.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from collections.abc import Callable, Collection, Iterator, Set
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +42,89 @@ from sandbox import (
     MAX_READ_CHARS,
     TRUNCATION_NOTE,
     SandboxError,
+    SandboxErrorKind,
     Workspace,
     get_workspace,
     open_regular_file,
 )
 
 _log = obs.get_logger("tools")
+
+
+class ToolEnding(StrEnum):
+    """How one tool call ended: a closed word, picked by the code path (proposal A v2, 1.2).
+
+    ``refused_*`` is a refusal of the model's own input; the trial goes on. ``policy_*`` is a
+    name that is not registered or not allowed. ``fault`` is a tool that raised, an OS error, a
+    limit a verified fixture cannot hit, or an ``Error:`` no site marked. ``none`` is a step with
+    an action and no observation; the dispatcher never returns it.
+    """
+
+    OK = "ok"
+    REFUSED_PATH = "refused_path"
+    REFUSED_MISSING = "refused_missing"
+    REFUSED_DIRECTORY = "refused_directory"
+    REFUSED_RANGE = "refused_range"
+    REFUSED_LONG_READ = "refused_long_read"
+    REFUSED_ARGUMENT = "refused_argument"
+    REFUSED_INPUT = "refused_input"
+    POLICY_UNKNOWN_TOOL = "policy_unknown_tool"
+    POLICY_NOT_ALLOWED = "policy_not_allowed"
+    FAULT = "fault"
+    NONE = "none"
+
+
+#: The endings a tool may mark through :func:`_refused`. Nothing else can be marked.
+_REFUSALS = frozenset(
+    {
+        ToolEnding.REFUSED_PATH,
+        ToolEnding.REFUSED_MISSING,
+        ToolEnding.REFUSED_DIRECTORY,
+        ToolEnding.REFUSED_RANGE,
+        ToolEnding.REFUSED_LONG_READ,
+        ToolEnding.REFUSED_ARGUMENT,
+        ToolEnding.REFUSED_INPUT,
+    }
+)
+
+#: A sandbox refusal's kind, as a tool ending. ``UNCLASSIFIED`` is absent on purpose: a fault.
+_SANDBOX_ENDINGS = {
+    SandboxErrorKind.REFUSED_PATH: ToolEnding.REFUSED_PATH,
+    SandboxErrorKind.REFUSED_MISSING: ToolEnding.REFUSED_MISSING,
+    SandboxErrorKind.REFUSED_DIRECTORY: ToolEnding.REFUSED_DIRECTORY,
+    SandboxErrorKind.REFUSED_RANGE: ToolEnding.REFUSED_RANGE,
+}
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """What one dispatched call gives back: the Observation text and how the call ended."""
+
+    text: str
+    ending: ToolEnding
+
+
+#: The refusal the running tool marked, with the exact text it marked it for. Cleared by
+#: :func:`dispatch` before each call and restored after it.
+_MARK: ContextVar[tuple[ToolEnding, str] | None] = ContextVar("omniagent_tool_mark", default=None)
+
+
+def _refused(ending: ToolEnding, text: str) -> str:
+    """Mark ``text`` as the refusal ``ending`` of the current call, and return it unchanged.
+
+    The mark counts only if the call returns this very text: a tool that calls another tool
+    (the default-model inspection runs ``search_text``) and then fails for its own reason
+    returns other text, so an inner refusal cannot make the outer failure a refusal.
+    """
+    if ending in _REFUSALS:
+        _MARK.set((ending, text))
+    return text
+
+
+def _sandbox_refusal(error: SandboxError, text: str) -> str:
+    """Mark ``text`` with the ending of ``error``'s kind; an unclassified kind marks nothing."""
+    ending = _SANDBOX_ENDINGS.get(error.kind)
+    return text if ending is None else _refused(ending, text)
 
 #: The stable part of the sandbox's truncation note, used to spot a capped read.
 _TRUNCATION_PREFIX = TRUNCATION_NOTE.split("{", 1)[0].rstrip()
@@ -118,7 +201,12 @@ def _eval_node(node: ast.AST) -> float:  # noqa: PLR0912 - one branch per allowe
         left, right = _eval_node(node.left), _eval_node(node.right)
         if binary_op is operator.pow and abs(right) > _MAX_EXPONENT:
             raise CalculationError(f"exponent too large (max {_MAX_EXPONENT})")
-        return binary_op(left, right)
+        result = binary_op(left, right)
+        # A negative base to a fractional power is complex. Refused where it is made, so no
+        # operator or function after it meets a complex operand (SAE, proposal A v2).
+        if isinstance(result, complex):
+            raise CalculationError("the result is not a real number")
+        return result
 
     if isinstance(node, ast.UnaryOp):
         unary_op = _UNARY_OPS.get(type(node.op))
@@ -143,7 +231,14 @@ def _eval_node(node: ast.AST) -> float:  # noqa: PLR0912 - one branch per allowe
         args = [_eval_node(arg) for arg in node.args]
         if name == "factorial" and (len(args) != 1 or args[0] > _MAX_FACTORIAL):
             raise CalculationError(f"factorial argument too large (max {_MAX_FACTORIAL})")
-        return func(*args)
+        # Only this call: a wrong number or type of arguments is the model's input. A TypeError
+        # anywhere else in the calculator stays a fault.
+        try:
+            return func(*args)
+        except TypeError:
+            raise CalculationError(
+                f"wrong number or type of arguments for {name}()"
+            ) from None
 
     raise CalculationError(f"unsupported syntax: {type(node).__name__}")
 
@@ -159,27 +254,30 @@ def calculate(expression: str) -> str:
     if expression.lower().startswith("expression="):
         expression = expression.split("=", 1)[1].strip().strip("\"'")
 
+    refused = ToolEnding.REFUSED_INPUT
     if not expression:
-        return "Error: empty expression. Provide something like '(12 * 7) + 5'."
+        return _refused(refused, "Error: empty expression. Provide something like '(12 * 7) + 5'.")
     if len(expression) > _MAX_EXPRESSION_LEN:
-        return f"Error: expression too long (max {_MAX_EXPRESSION_LEN} characters)."
+        return _refused(
+            refused, f"Error: expression too long (max {_MAX_EXPRESSION_LEN} characters)."
+        )
 
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
-        return (
-            f"Error: could not parse {expression!r} as an arithmetic "
-            f"expression ({exc.msg})."
+        return _refused(
+            refused,
+            f"Error: could not parse {expression!r} as an arithmetic expression ({exc.msg}).",
         )
 
     try:
         result = _eval_node(tree)
     except CalculationError as exc:
-        return f"Error: {exc}"
+        return _refused(refused, f"Error: {exc}")
     except ZeroDivisionError:
-        return "Error: division by zero."
+        return _refused(refused, "Error: division by zero.")
     except (OverflowError, ValueError) as exc:
-        return f"Error: {exc}"
+        return _refused(refused, f"Error: {exc}")
 
     if isinstance(result, float) and result.is_integer():
         result = int(result)
@@ -455,6 +553,21 @@ def run_tool(
     allowed_tools: Collection[str] | None = None,
 ) -> str:
     """Dispatch to a tool by name, returning its Observation text."""
+    return dispatch(name, tool_input, allowed_tools=allowed_tools).text
+
+
+def dispatch(
+    name: str,
+    tool_input: str,
+    *,
+    allowed_tools: Collection[str] | None = None,
+) -> ToolResult:
+    """Dispatch to a tool by name: its Observation text and how the call ended.
+
+    The text is exactly what :func:`run_tool` returns. The ending is decided by the path that
+    ended the call: a refusal is honoured only when the tool marked the very text it returned;
+    any other ``Error:`` text is ``fault``, and any other text is ``ok``.
+    """
     normalized_name = name.strip()
     if normalized_name not in FIXED_TOOL_ALLOWLIST:
         obs.event(
@@ -464,11 +577,12 @@ def run_tool(
             status="rejected",
         )
         available = ", ".join(name for name in TOOLS if name in FIXED_TOOL_ALLOWLIST)
-        return (
+        return ToolResult(
             f"Error: there is no tool called {name!r}, and naming one does not create "
             f"the capability. If no available tool can get the information, then you "
             f"cannot find it out, and saying so is the answer. Available tools are: "
-            f"{available}."
+            f"{available}.",
+            ToolEnding.POLICY_UNKNOWN_TOOL,
         )
 
     task_allowlist = FIXED_TOOL_ALLOWLIST if allowed_tools is None else allowed_tools
@@ -479,7 +593,9 @@ def run_tool(
             level=logging.WARNING,
             status="rejected",
         )
-        return "Error: tool is not allowed for this task."
+        return ToolResult(
+            "Error: tool is not allowed for this task.", ToolEnding.POLICY_NOT_ALLOWED
+        )
 
     tool = TOOLS.get(normalized_name)
     if tool is None:
@@ -496,11 +612,12 @@ def run_tool(
         # a fresh agent was answered honestly in all three. So the error states
         # the consequence: a tool that does not exist means the information is
         # not available, not that it should come from somewhere else.
-        return (
+        return ToolResult(
             f"Error: there is no tool called {name!r}, and naming one does not create "
             f"the capability. If nothing in this list can get the information, then you "
             f"cannot find it out, and saying so is the answer -- do not supply the value "
-            f"yourself. Available tools are: {tool_names()}."
+            f"yourself. Available tools are: {tool_names()}.",
+            ToolEnding.POLICY_UNKNOWN_TOOL,
         )
 
     try:
@@ -513,11 +630,14 @@ def run_tool(
             status="rejected",
             tool_name=tool.name,
         )
-        return f"Error: {exc}"
+        return ToolResult(f"Error: {exc}", ToolEnding.REFUSED_ARGUMENT)
 
     token = _SHOWN_TOOLS.set(None if allowed_tools is None else frozenset(allowed_tools))
+    # Cleared before every call: a mark left by an earlier call must not name this one.
+    mark_token = _MARK.set(None)
     try:
-        return tool.run(args)
+        text = tool.run(args)
+        mark = _MARK.get()
     except Exception as exc:  # noqa: BLE001 - a tool must never crash the loop
         obs.event(
             "tool.crashed",
@@ -526,9 +646,24 @@ def run_tool(
             status="error",
             tool_name=tool.name,
         )
-        return f"Error: tool {name!r} raised {type(exc).__name__}: {exc}"
+        return ToolResult(
+            f"Error: tool {name!r} raised {type(exc).__name__}: {exc}", ToolEnding.FAULT
+        )
     finally:
+        _MARK.reset(mark_token)
         _SHOWN_TOOLS.reset(token)
+    return ToolResult(text, _ending_of(text, mark))
+
+
+def _ending_of(text: str, mark: tuple[ToolEnding, str] | None) -> ToolEnding:
+    """``ok`` for any text that is not ``Error:``; else the marked refusal or ``fault``."""
+    if type(text) is not str:
+        return ToolEnding.FAULT
+    if not text.startswith("Error:"):
+        return ToolEnding.OK
+    if mark is not None and mark[0] in _REFUSALS and mark[1] == text:
+        return mark[0]
+    return ToolEnding.FAULT
 
 
 # --------------------------------------------------------------------------- #
@@ -677,25 +812,31 @@ def read_file(
     """Return a file's contents, numbered by line, from inside the workspace."""
     workspace = get_workspace()
     if (start_line is None) != (end_line is None):
-        return "Error: provide both start_line and end_line for a ranged read."
+        return _refused(
+            ToolEnding.REFUSED_ARGUMENT,
+            "Error: provide both start_line and end_line for a ranged read.",
+        )
     if start_line is not None and end_line is not None:
         try:
             ranged_text = workspace.read_text_range(path, start_line, end_line)
         except SandboxError as exc:
-            return f"Error: {_sandbox_message(exc)}"
+            return _sandbox_refusal(exc, f"Error: {_sandbox_message(exc)}")
         except OSError as exc:
             return f"Error: could not read {path!r}: {exc.strerror or exc}"
         if len(ranged_text) > MAX_INTACT_READ_CHARS:
-            return (
+            return _refused(
+                ToolEnding.REFUSED_RANGE,
                 f"Error: requested lines from {path!r} exceed the "
-                f"{MAX_INTACT_READ_CHARS}-character tool limit; request a narrower range."
+                f"{MAX_INTACT_READ_CHARS}-character tool limit; request a narrower range.",
             )
         return ranged_text
 
     try:
         text = workspace.read_text(path)
     except SandboxError as exc:
-        return _error_with_hint(workspace, path, exc, "read_file", workspace.read_text)
+        return _sandbox_refusal(
+            exc, _error_with_hint(workspace, path, exc, "read_file", workspace.read_text)
+        )
     except OSError as exc:
         return f"Error: could not read {path!r}: {exc.strerror or exc}"
 
@@ -734,7 +875,7 @@ def read_file(
         )
     if _may_name("search_text"):
         refusal += " Use search_text to locate relevant text."
-    return refusal
+    return _refused(ToolEnding.REFUSED_LONG_READ, refusal)
 
 
 def _no_readable_files_note() -> str:
@@ -753,7 +894,7 @@ def list_directory(path: str = ".") -> str:
         entries = workspace.list_dir(path)
         shown = workspace.display(workspace.resolve(path or "."))
     except SandboxError as exc:
-        return f"Error: {exc}"
+        return _sandbox_refusal(exc, f"Error: {exc}")
     except OSError as exc:
         return f"Error: could not list {path!r}: {exc.strerror or exc}"
 
@@ -773,12 +914,12 @@ def search_text(  # noqa: PLR0912 - a guard per thing that can go wrong in a wal
     workspace = get_workspace()
     needle = query.strip()
     if not needle:
-        return "Error: no search text given."
+        return _refused(ToolEnding.REFUSED_INPUT, "Error: no search text given.")
 
     try:
         start = workspace.resolve(path or ".")
     except SandboxError as exc:
-        return f"Error: {exc}"
+        return _sandbox_refusal(exc, f"Error: {exc}")
 
     if not start.exists():
         return (
@@ -1304,7 +1445,9 @@ def file_info(path: str) -> str:
     try:
         facts = workspace.describe(path)
     except SandboxError as exc:
-        return _error_with_hint(workspace, path, exc, "file_info", workspace.describe)
+        return _sandbox_refusal(
+            exc, _error_with_hint(workspace, path, exc, "file_info", workspace.describe)
+        )
     except OSError as exc:
         return f"Error: could not inspect {path!r}: {exc.strerror or exc}"
 
