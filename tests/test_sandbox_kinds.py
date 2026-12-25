@@ -13,6 +13,7 @@ the proposal names them. Every workspace is made under ``tmp_path``.
 from __future__ import annotations
 
 import os
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,25 @@ def _hard_link(tmp: Path) -> Path:
     return link
 
 
+class _OsFor:
+    """The ``os`` module as the sandbox alone sees it during one test: some calls replaced.
+
+    A fake set on the ``os`` module itself is seen by every caller in the process. pytest 9.2's
+    output capture calls ``os.fstat`` on its own temporary file at the end of each test, so a
+    process-wide fake failed the test there, outside the sandbox (hosted CI, 2026-12-25).
+    """
+
+    def __init__(self, **replaced: object) -> None:
+        self._replaced = replaced
+
+    def __getattr__(self, name: str) -> object:
+        return self._replaced[name] if name in self._replaced else getattr(os, name)
+
+
+def _sandbox_os(monkeypatch: pytest.MonkeyPatch, **replaced: object) -> None:
+    monkeypatch.setattr(sandbox, "os", _OsFor(**replaced))
+
+
 def _fake_size(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
     """``os.fstat`` reports ``size`` once: a file that grew between the stat and the read."""
     real = os.fstat
@@ -69,7 +89,7 @@ def _fake_size(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
         values[6] = size
         return os.stat_result(values)
 
-    monkeypatch.setattr(os, "fstat", fstat)
+    _sandbox_os(monkeypatch, fstat=fstat)
 
 
 def _refuse(error: type[BaseException]) -> Callable[..., object]:
@@ -90,13 +110,13 @@ class Site:
 
 def _call_116(tmp: Path, mp: pytest.MonkeyPatch) -> object:
     ws = _ws(tmp)
-    mp.setattr(os, "open", _refuse(PermissionError))
+    _sandbox_os(mp, open=_refuse(PermissionError))
     return ws.read_text("a.txt")
 
 
 def _call_122(tmp: Path, mp: pytest.MonkeyPatch) -> object:
     ws = _ws(tmp)
-    mp.setattr(os, "fstat", _refuse(OSError))
+    _sandbox_os(mp, fstat=_refuse(OSError))
     return ws.read_text("a.txt")
 
 
@@ -451,3 +471,16 @@ def test_the_kind_is_keyword_only_and_leaves_the_text_and_args_alone() -> None:
     positional = SandboxError("x", SandboxErrorKind.REFUSED_PATH)
     assert positional.kind is SandboxErrorKind.UNCLASSIFIED
     assert positional.args == ("x", SandboxErrorKind.REFUSED_PATH)
+
+
+@pytest.mark.parametrize("call", [_call_116, _call_122], ids=["open", "fstat"])
+def test_a_faked_os_call_reaches_the_sandbox_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: Call
+) -> None:
+    """The way pytest 9.2's capture does, a caller outside the sandbox uses the real ``os``."""
+    with pytest.raises(SandboxError):
+        call(tmp_path, monkeypatch)
+    with tempfile.TemporaryFile(dir=tmp_path) as handle:
+        assert os.fstat(handle.fileno()).st_size == 0
+        descriptor = os.open(tmp_path / "ws" / "a.txt", os.O_RDONLY)
+        os.close(descriptor)
