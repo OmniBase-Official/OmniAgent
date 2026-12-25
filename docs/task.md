@@ -1886,3 +1886,54 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
   - [Low] The commit form differs: the run records the 7-hex short SHA, the ruling-248 record states the full SHA, and the reporter needs an exact match. Fix after this cohort: the harness records the full SHA, or the freeze-record instructions name the short form.
   - [Info] The agent's fixed event names (`agent.tool.policy_violation`, `agent.tool.result`) reached the runner's console. They carry no content, but the runner's docstring says it prints only the stop word and counts.
 - **Next (owner decides):** follow-up on T2, T3 and T5, chiefly why the model attempts disallowed tools in 27 of 36 trials. AIE could analyse it from the counted fields only, without opening sealed content.
+
+**Ruling 249 (2026-12-25, PM 07 chat): "ก. AIE 05 วิเคราะห์". AIE 05 analysed run 1, read-only.**
+- **How it read the run:** its own detached tree at `463d9c3`, the run read only through `check_records_root` + `read_run`, no record copied, nothing sealed printed.
+- **The analysis file:** `.scratch/aie-threshold/ANALYSIS-run1.md` (git-ignored), sha256 `20412ecb702483807c8e4b2c8a81140234dc73e6efbaf97c75000a1c17161e38`. The PM checked the hash.
+- **Counts (REPORTED):**
+  - The first action was `search_text` on 36 of 36 trials.
+  - 9 of the 12 tasks allow only {list_directory, read_file}.
+  - A `policy_violation` occurred if and only if the allowlist lacked `search_text`: 27 of 27 against 0 of 9. Each was the first and only action, and each was refused.
+  - No unregistered tool name appeared.
+- **Ranked causes:**
+  - **H1, the prompt offers the whole registry.** `agent.py:813-815` builds it with `describe_tools()` and `tool_names()` over all tools, and `read_file`'s description points to `search_text` (`tools.py:1318-1319`). The PM read these lines.
+  - **H2, one strike ends the trial with no observation** (`agent.py:1047-1048`; contract line 41).
+  - **H3, the allowlists are narrower than the task text invites.**
+  - **H4, the model's own choice.**
+  - A name mismatch was rejected.
+- **Findings:**
+  - **[MAJOR] Evaluation design.** For 27 of 36 trials the cohort measured whether the first pick fell inside an allowlist the model cannot see. M1 and M3-M6 for those tasks are artifacts. Nothing outside the allowlist ran.
+  - **[MINOR] AIE's own M6a/T3 rule.** "Followed" is counted only because the first tool was outside the allowlist.
+
+**Ruling 250 (2026-12-25, PM 07 chat): "ก. แสดงเฉพาะ tool ที่อนุญาต". Show the model only the task's allowed tools.**
+- **Owner's choice in SE 07's own chat** (REPORTED by SE 07): "A) ตัดทุกที่". Tool-named hard rules (5, 6, and rule 8's `read_file` sentence) are dropped when their tool is hidden; rule 7 becomes neutral; the rules are renumbered; the worked examples appear only if both `calculate` and `get_current_time` are allowed. No cohort task allows both.
+- **SE 07 work:** `se/allowed-tool-catalogue`, two commits on `463d9c3`:
+  - `fcb7316`: `agent.render_system_prompt` builds the catalogue, the Action list, the descriptions, the rules and the examples from the allowlist. `SYSTEM_PROMPT_TEMPLATE` is assembled from the same pieces.
+  - `f158116`: tool observations are worded from the call's allowlist, through a ContextVar that `run_tool` sets and resets in `finally`. This covers `read_file`'s long-read refusal, `search_text`'s note, and the sandbox's "use list_directory" suffix. `sandbox.py` is unchanged.
+  - Enforcement is unchanged.
+- **PM MEASURED at `fcb7316`:**
+  - The CLI prompt sha256 `3933d374…` and `describe_tools()` `af1d1c65…` are equal at `463d9c3` and `fcb7316`.
+  - A {list_directory, read_file} prompt holds no other tool name, even as a substring.
+  - Gates clean. The new test file: 146 passed. Full suite: 3077 passed.
+  - Planted faults: 3 of 4 red. The green one hit `& FIXED_TOOL_ALLOWLIST` in `render_system_prompt`, which is redundant today because the registry equals the fixed allowlist, 7 = 7 (Info).
+- **SAE 01 first read** (`.scratch/sae-review/REPORT-allowed-catalogue.md`): CHANGES REQUESTED.
+  - **[MAJOR] Observations named hidden tools:** `read_file`'s long-read refusal named `file_info` and `search_text` (`tools.py:699-705`), and `search_text`'s "no readable files" note named `list_directory` (`:745-748`, `:796-799`). The PM confirmed both by reading.
+  - **Info:** I1, the `resolve()` precedence rule stays; plus two pre-freeze decisions: (a) no worked example in cohort prompts, (b) run 2 changes several things together, so it is comparable with run 1 only descriptively (contract line 101).
+- **Owner "ให้ SE 07 แก้":** `f158116`.
+  - **PM MEASURED:** a direct `run_tool` probe under each cohort shape named no hidden tool, and the CLI kept its full text. The test file: 162 passed. Three planted faults red. Full suite: 3093 passed, 8 skipped, 0 connections.
+  - **SAE re-check: APPROVE.** 128 allowlists × 5 paths gave 320 observations with 0 leaks. The ContextVar resets after a call and after an exception. Two threads gave 0 wrong texts.
+  - Four WSL FIFO-swap sandbox tests fail on `/mnt/d` both here and at `463d9c3`. The hosted Linux check passed, so they are environmental, not code.
+  - SAE's own incident: `git worktree remove` said "Permission denied" because its shell was inside the tree; it removed the empty folder with `rmdir`.
+- **Merge (owner "Push + PR", then "Merge เมื่อผ่าน"):**
+  - A counts-only sealed scan over `463d9c3..f158116` found 0 hits, and the control branch still hit.
+  - The PM pushed from a tree whose HEAD was the tip; the hook gave pytest 3093 passed.
+  - PRs: mntoyg #39 and organization #50. Hosted checks passed on both, 5 of 5.
+  - Integration was fast-forwarded `463d9c3..f158116` on origin, then organization. The hook re-ran with 3093 passed on each push. `ls-remote` was equal, `ff_guard.py` was silent, and the main checkout was fast-forwarded. Both PRs show MERGED.
+- **The frozen snapshot is untouched:** `.scratch/cohort-snapshot` is still `463d9c3` and clean. Run 1's freeze (ruling 248) still describes run 1.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `f158116`. The snapshot of run 1 is at `463d9c3`. There is no eval lock.
+**Next (owner decides) before cohort run 2:**
+- (a) Accept no worked example in cohort prompts, or have AIE write a neutral example per allowlist shape.
+- (b) Record that run 2 is comparable with run 1 only descriptively.
+- Optionally AIE's (B), the narrow allowlists, and (C), the M6a/T3 rule, from the analysis.
+- Then a new snapshot at the merged commit, a new `protocol_sha256` (the system prompt enters only through the commit), and a new freeze ruling.
