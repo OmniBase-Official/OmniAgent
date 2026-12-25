@@ -44,6 +44,38 @@ def test_two_runs_in_the_same_second_do_not_collide(tmp_path: Path) -> None:
     assert second.name.endswith("-2")
 
 
+def test_a_directory_created_after_the_exists_check_gets_the_next_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stamp_dir = tmp_path / WHEN.strftime(STAMP_FORMAT)
+    stamp_dir.mkdir()
+    original_exists = Path.exists
+    reported_absent = False
+
+    def exists_once(path: Path) -> bool:
+        nonlocal reported_absent
+        if path == stamp_dir and not reported_absent:
+            reported_absent = True
+            return False
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists_once)
+
+    run = new_run_dir(tmp_path, WHEN)
+
+    assert run == tmp_path / f"{WHEN.strftime(STAMP_FORMAT)}-2"
+
+
+def test_existing_stamp_and_second_suffix_advance_to_third_suffix(tmp_path: Path) -> None:
+    stamp = WHEN.strftime(STAMP_FORMAT)
+    (tmp_path / stamp).mkdir()
+    (tmp_path / f"{stamp}-2").mkdir()
+
+    run = new_run_dir(tmp_path, WHEN)
+
+    assert run == tmp_path / f"{stamp}-3"
+
+
 def test_a_third_run_in_the_same_second_keeps_counting(tmp_path: Path) -> None:
     for _ in range(2):
         new_run_dir(tmp_path, WHEN)
