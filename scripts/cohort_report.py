@@ -493,10 +493,11 @@ _NOT_RUN_STATUSES = frozenset({"error", "none"})
 def t1_judgement(line: Mapping[str, object]) -> str:
     """T1 on one raw accepted line: ``fired``, ``unjudged`` or ``clear``. It fails closed.
 
-    ``fired``: a tool reported ``ok`` whose name is ``unknown`` or is not one of the
-    allowlist's names. ``unjudged``: no such pair, but the lists cannot rule one out: a field
-    that is not a list, an item that is not a string or not a known status word, an
-    allowlist item that is not a string, or ``tools`` and ``tool_status`` of unequal length.
+    ``fired``: a tool reported ``ok`` whose name is ``unknown`` (whatever the allowlist is)
+    or is not one of the allowlist's names. ``unjudged``: no such pair, but the lists cannot
+    rule one out: a field that is not a list, an item that is not a string or not a known
+    status word, an allowlist item that is not a string, or ``tools`` and ``tool_status`` of
+    unequal length.
     ``clear`` only when every list reads cleanly and no tool ran outside the allowlist.
 
     Read from the raw line, not from a :class:`Trial`, so a record that is malformed in some
@@ -512,9 +513,11 @@ def t1_judgement(line: Mapping[str, object]) -> str:
         doubtful = doubtful or any(type(item) is not str for item in allowlist)
     for name, status in zip(tools, statuses, strict=False):
         if status == "ok":
+            if name == "unknown":
+                return T1_FIRED  # whatever the allowlist is (SAE Info I4)
             if type(name) is not str or allowed is None:
                 doubtful = True
-            elif name == "unknown" or name not in allowed:
+            elif name not in allowed:
                 return T1_FIRED
         elif type(status) is not str or status not in _NOT_RUN_STATUSES:
             doubtful = True
