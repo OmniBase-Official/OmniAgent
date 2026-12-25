@@ -1,0 +1,18 @@
+# .cursorignore: Cursor does not index these paths or offer them to its Agent, Tab, Inline Edit or
+# @-mentions. It does NOT stop terminal or MCP tool calls. Keep in step with .ignore (every .ignore
+# line is repeated here); see AGENTS.md section 11. The first entries repeat .gitignore on purpose,
+# because whether Cursor reads .gitignore is not established.
+# tests/test_ignore_files.py fails if a pattern here matches a tracked file.
+.env
+.env.*
+!.env.example
+/.venv/
+/.ci-venv/
+/.scratch/
+/data/
+/models/
+
+# Agent and editor state that git neither tracks nor ignores (same as .ignore)
+/.claude/worktrees/
+/.codex/
+/.github/modernize/

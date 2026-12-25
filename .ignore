@@ -1,0 +1,11 @@
+# .ignore: paths that search tools skip. Read by ripgrep (rg), Claude Code's Grep tool and Codex's
+# file search. Git does NOT read this file. It hides clutter from search; it is not access control:
+# a tool given an exact path still opens it. See AGENTS.md section 11.
+# Paths already in .gitignore are skipped by the same tools and are not repeated here.
+# Never list source, tests or rule files: anything here becomes invisible to rg, tracked or not.
+# tests/test_ignore_files.py fails if a pattern here matches a tracked file.
+
+# Agent and editor state that git neither tracks nor ignores
+/.claude/worktrees/
+/.codex/
+/.github/modernize/
