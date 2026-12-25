@@ -1819,3 +1819,39 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
 - the run happens only from that worktree.
 
 **Backlog:** the `httpcore` declaration; the probe's `_get_json` reading a whole reply (Low); removing the merged branches and trees, including the leftover `.scratch/se-config-httpx`; the rest of the clean-up.
+
+**Clean-up (b), 2026-12-25 (owner: "do an folder clean up ... delete the temp file ... send this work to SAE").** SAE 01 made the inventory (`docs/pm/cleanup-2026-12-25b-commands.md`, local).
+- With the owner's "ก: ลบทั้งหมด" in its own chat, SAE deleted 20 loose temp files at the top of `.scratch`, one `rm` each, and ran `git branch -d` on `aie/cohort-reporter` and `se/config-asserts-httpx`.
+- SAE's `git worktree remove .scratch/aie-reporter` hit "Filename too long" and left a partial folder. No work was lost.
+- The owner ran blocks 2a-2e and Part 3: the `aie-reporter`, `se-cohort-runner`, `se-config-httpx` and `aie-bank-tmp` folders, the six cache folders, `git worktree prune`, `git branch -d se/cohort-runner`, and the remote deletes of the 3 merged branches on both remotes.
+- PM MEASURED afterwards:
+  - those 8 paths are gone;
+  - the 3 branches are absent from both remotes;
+  - integration is at `463d9c3` on both;
+  - 48 worktrees remain;
+  - the main checkout is unchanged;
+  - all 9 never-touch folders and `aie/slice4-bank` are present.
+- About 1.03 GB was freed (SAE's sizes before deletion). The owner still decides on `snapshots-manifest-2026-11-22.md`, `.scratch/sae-cleanup`, `.ci-venv`, `omniagent.egg-info`, `omniagent-core`, the older folders, and the unmerged or dirty worktrees.
+
+**Codex brief version 4** (`docs/pm/swe-codex-2026-12-25-prompt.md`, local; the owner pastes it). It holds five tasks that need no owner decision: the `CHANGELOG` `[0.1.0]` date (2026-12-11, from tag `v0.1.0`); a streamed size bound for the probe's `_get_json`; closing the runner's stale-lock window (SAE I5); a total deadline for the observer (SAE I1); and an `OPENAI_LOG=debug` subprocess test.
+
+**Ruling 248 (2026-12-25, PM 07 chat): "ก. Freeze เลย". Gate 4 is frozen.** The full table is in `docs/pm/cohort-gates-2026-12-25.md`.
+- **Snapshot:** `463d9c375a7d8743bc7290edf9119ecb8548ceb1` in the clean detached worktree `.scratch/cohort-snapshot`. The PM created it; `git status` is empty; `agent.__file__` is inside it.
+- **`protocol_sha256` = `3bbce07ba78d8735b00ee060910dc876ac9b92099adaa4539bad59d74ab77f39`.**
+  - PM: check mode under a socket guard, exit 0, 0 connections, 12 tasks × 3 = 36 trials.
+  - AIE 05 (REPORTED, its own detached tree, removed afterwards) got the same value three ways: check mode with 0 connections, `protocol_sha256` on its own task tuple and preflight, and its own re-implementation of the byte layout.
+  - The hash covers the task fields and the four limits (as `repr`, so `temperature` must be `0.0`). It does not cover the commit or the digest, which are pinned by this ruling and by `run_cohort` at run time.
+  - This corrects SAE 01's Info I6: the same value comes out at `2dce237` and at `463d9c3`.
+- **Pins:**
+  - Bank `88b21330…07c4`: `eval_bank.py check` OK, 10 tasks.
+  - Fixture `f13f6e68…bb8a`: read; `run_cohort` re-hashes it before each request.
+  - `grounding_cohort.py` and `eval_bank.py` are unchanged since `260fcb4`.
+  - Reporter `94efb29e…` and test file `99211897…` equal ruling 244.
+- **Model, read live once with the owner's word "เริ่มด่าน 4":** the eval lock was taken, then `LoopbackModelObserver` on the default loopback base URL gave `digest_matches=yes` for `sha256:05ba6fe7…6cbf` and `version_matches=yes` for `0.40.25`. The lock was then removed. That was the only request to Ollama, a read-only call to `/api/tags` and `/api/version`. It settles that the live version form is the bare `0.40.25`.
+- **Run choices:** tasks `(*TASKS, *bank.tasks)`; `COHORT_ID` "pilot-react-baseline"; observer timeout 30.0 s per read; limits temperature 0.0, `max_steps` 8, `max_retries` 0, `timeout_seconds` 180.0.
+- **Not authorized:** the run itself. It needs the owner's own "run". It then happens only from `.scratch/cohort-snapshot` with `python scripts/run_cohort.py --run`, with nobody writing there, and the commit and clean tree are re-checked afterwards (contract line 119).
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `463d9c3`. The snapshot is frozen. There is no eval lock.
+**Next:**
+- The owner's word to run the 36-trial ReAct cohort. Before it, the PM re-checks the snapshot identity, takes no other model run, and confirms that no session is writing in the snapshot.
+- After it, the frozen reporter on the run.
