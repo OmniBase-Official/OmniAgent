@@ -12,7 +12,7 @@ import json
 import logging
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,6 +89,18 @@ class FakeServer:
         return [request.url.path for request in self.requests]
 
 
+@dataclass
+class AdvancingStream(httpx.SyncByteStream):
+    chunks: tuple[bytes, ...]
+    clock: list[float]
+    advance_seconds: float
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self.chunks:
+            self.clock[0] += self.advance_seconds
+            yield chunk
+
+
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
     fake = FakeServer()
@@ -139,6 +151,68 @@ def test_the_observer_returns_the_preflight_form_of_digest_and_version(server: F
 
 def test_a_matching_server_passes_the_cohort_check(server: FakeServer) -> None:
     assert _model_mismatch(preflight(), LoopbackModelObserver(BASE_URL, TAG)) is None
+
+
+def test_a_fast_observer_call_finishes_within_its_total_deadline(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(observer_module, "monotonic", lambda: 0.0, raising=False)
+
+    assert LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)() == (
+        f"sha256:{DIGEST}",
+        VERSION,
+    )
+    assert server.paths() == ["/api/version", "/api/tags"]
+
+
+def test_streaming_across_both_gets_is_stopped_by_one_total_deadline(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0], raising=False)
+
+    def response(request: httpx.Request) -> httpx.Response:
+        chunks: tuple[bytes, ...]
+        if request.url.path == "/api/version":
+            chunks = (b'{"version":', f'"{VERSION}"'.encode(), b"}")
+        else:
+            chunks = (b'{"models":[', json.dumps(entry()).encode() + b"]}")
+        return httpx.Response(
+            200,
+            stream=AdvancingStream(chunks, clock, 0.6),
+            request=request,
+        )
+
+    server.version = response
+    server.models = response
+    observer = LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)
+
+    with pytest.raises(ModelUnobservableError) as caught:
+        observer()
+
+    assert str(caught.value) == REQUEST_FAILED
+    assert server.paths() == ["/api/version", "/api/tags"]
+
+
+def test_total_deadline_refusal_maps_to_model_unobservable(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0], raising=False)
+
+    def response(request: httpx.Request) -> httpx.Response:
+        chunks = (b'{"version":', f'"{VERSION}"'.encode(), b"}")
+        return httpx.Response(
+            200,
+            stream=AdvancingStream(chunks, clock, 0.75),
+            request=request,
+        )
+
+    server.version = response
+    observer = LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)
+
+    assert _model_mismatch(preflight(), observer) == "model_unobservable"
+    assert server.paths() == ["/api/version"]
 
 
 def test_a_changed_digest_is_model_drift(server: FakeServer) -> None:

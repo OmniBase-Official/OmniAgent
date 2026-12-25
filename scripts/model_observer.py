@@ -29,6 +29,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -64,23 +65,32 @@ class ModelUnobservableError(RuntimeError):
     """The served model could not be confirmed. The message is one of the fixed reasons."""
 
 
-def _bounded_body(response: httpx.Response) -> bytes:
+def _bounded_body(response: httpx.Response, deadline: float) -> bytes:
     """The body of a 200 reply, read no further than one byte past ``MAX_BODY_BYTES``."""
     if response.status_code != httpx.codes.OK:
         raise ModelUnobservableError(NOT_OK)
+    if monotonic() >= deadline:
+        raise ModelUnobservableError(REQUEST_FAILED)
     body = bytearray()
     for chunk in response.iter_bytes():
+        if monotonic() >= deadline:
+            raise ModelUnobservableError(REQUEST_FAILED)
         body += chunk
         if len(body) > MAX_BODY_BYTES:
             raise ModelUnobservableError(TOO_LARGE)
+    if monotonic() >= deadline:
+        raise ModelUnobservableError(REQUEST_FAILED)
     return bytes(body)
 
 
-def _read_json(client: httpx.Client, url: str) -> dict[str, Any]:
+def _read_json(client: httpx.Client, url: str, deadline: float) -> dict[str, Any]:
     """GET ``url`` and return its JSON object, reading at most ``MAX_BODY_BYTES`` of it."""
     try:
-        with client.stream("GET", url) as response:
-            body = _bounded_body(response)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ModelUnobservableError(REQUEST_FAILED)
+        with client.stream("GET", url, timeout=remaining) as response:
+            body = _bounded_body(response, deadline)
     except (httpx.HTTPError, EndpointPolicyError, OSError):
         raise ModelUnobservableError(REQUEST_FAILED) from None
     try:
@@ -115,12 +125,13 @@ class LoopbackModelObserver:
         self._timeout = timeout_seconds
 
     def __call__(self) -> tuple[str, str]:
+        deadline = monotonic() + self._timeout
         client = build_local_http_client(self._timeout)
         try:
-            version = _read_json(client, f"{self._origin}/api/version").get("version")
+            version = _read_json(client, f"{self._origin}/api/version", deadline).get("version")
             if type(version) is not str or not _RUNTIME_VERSION.fullmatch(version):
                 raise ModelUnobservableError(BAD_VERSION)
-            tags = _read_json(client, f"{self._origin}/api/tags")
+            tags = _read_json(client, f"{self._origin}/api/tags", deadline)
         finally:
             client.close()
         try:
