@@ -1735,3 +1735,32 @@ There is no eval lock.
 - the owner gates: the real model observer, `ExpiredRunsError` handling, the snapshot freeze (which now includes the reporter hash `94efb29e…`), and the structured arm.
 
 **Backlog added:** the `httpcore` declaration.
+
+**Merges, 2026-12-25 (owner "Push + PR" then "Merge เมื่อผ่าน", twice, in PM 07's chat).**
+- **Frozen reporter (ruling 244):**
+  - `aie/cohort-reporter` @ `ad1b239` was pushed to both remotes. PRs: mntoyg #36 and organization #47.
+  - A counts-only sealed scan over `260fcb4..ad1b239` found 0 hits, and the control branch still hit.
+  - The push hook printed "pushing a commit that is not HEAD: gates NOT run". The PM's own run at `ad1b239` stands instead: full pytest 2838 passed, 8 skipped, guard 0.
+  - The hosted checks passed on both PRs (5 of 5, including Linux "ruff / mypy / pytest" and "Windows / pytest").
+  - Integration was fast-forwarded `260fcb4..ad1b239`, on origin first and then organization. `ls-remote` was equal on both, `ff_guard.py` was silent, and the main checkout was fast-forwarded.
+  - `scripts/cohort_report.py` at HEAD has sha256 `94efb29e…`, which equals the frozen value. Both PRs show MERGED.
+- **SE 07 slice:**
+  - Integration had moved, so SE 07 rebased its three unpushed commits onto `ad1b239`. `git range-diff`, re-run by the PM, shows all three patches equal: `791a3d0`=`77531f9`, `ea06cb2`=`cf7fc7c`, `c013f3c`=`7df0a7e`.
+  - A counts-only sealed scan over `ad1b239..7df0a7e` found 0 hits, and the control branch still hit.
+  - The PM pushed `se/config-asserts-httpx` @ `7df0a7e` from a tree whose HEAD was the tip, so the hook ran the gates: ruff and mypy clean (86 files), pytest 2838 passed, 8 skipped. PRs: mntoyg #37 and organization #48. The hosted checks passed on both (5 of 5).
+  - Integration was fast-forwarded `ad1b239..7df0a7e`, on origin and then organization. On each push the hook re-ran the gates and gave 2838 passed. `ls-remote` was equal, `ff_guard.py` was silent, and the main checkout was fast-forwarded.
+  - Both PRs show MERGED.
+- **PM's own mistake (register push):** the first push of `7c40f4d` was refused on both remotes. The hook's pytest errored because the PM had set `PYTEST_DEBUG_TEMPROOT` to a folder it had not created. Nothing reached a remote. The PM created the folder and pushed again: 799 passed, pushed, and both remotes equal at `7c40f4d`.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `7df0a7e` on both remotes. `main` is unchanged. There is no eval lock. The `export_dataset.py` line is untouched. Local trees kept: `.scratch/aie-reporter`, `.scratch/se-config-httpx`, `.scratch/pm-docs`, `.scratch/pm-b16`, `.scratch/pm-probe`.
+**Still open before the cohort:**
+- the real model observer;
+- `ExpiredRunsError` handling;
+- the snapshot freeze: a clean pinned worktree, the digest `sha256:05ba6fe7…`, `protocol_sha256`, and the reporter hash `94efb29e…`;
+- the structured-call arm.
+
+**Backlog:**
+- the `httpcore` declaration (Low; needs the owner's approval);
+- removing the merged branches `aie/cohort-reporter` and `se/config-asserts-httpx` and their trees;
+- the remaining clean-up items;
+- Codex branches, the `CHANGELOG` date, `export_dataset.py`, the daily workflow, SAE Low 5, and Linux/macOS use.
