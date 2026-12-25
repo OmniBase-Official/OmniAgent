@@ -51,7 +51,7 @@ from agent import (
     validate_openai_client_endpoint,
 )
 from sandbox import Workspace, get_workspace, set_workspace
-from tools import FIXED_TOOL_ALLOWLIST
+from tools import FIXED_TOOL_ALLOWLIST, ToolEnding
 
 if TYPE_CHECKING:
     from openai import OpenAI
@@ -630,6 +630,11 @@ _SAFE_COMMIT = re.compile(r"[0-9a-f]{7,40}\Z")
 _SAFE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAFE_MODEL_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _TOOL_STATUSES = frozenset({"ok", "error", "none"})
+#: How each call ended (records schema version 2); the dispatcher's closed vocabulary.
+_TOOL_ENDINGS = frozenset(word.value for word in ToolEnding)
+#: The endings that let a trial go on: a refusal of the model's input, a policy word (whose
+#: trial a disallowed name already ends), success, or no observation. Anything else is a fault.
+_CONTINUING_ENDINGS = _TOOL_ENDINGS - {ToolEnding.FAULT.value}
 _EXECUTION_STATUSES = frozenset(
     {COMPLETED, POLICY_VIOLATION, STEP_EXHAUSTED, TOOL_FAULT, AGENT_ERROR}
 )
@@ -788,13 +793,30 @@ def _validate_preflight_record(
         _invalid_trial_record()
 
 
-def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], list[str]]:
+def _validated_observation(
+    observed: Observed, task: Task
+) -> tuple[list[str], list[str], list[str]]:
+    """The record's tools, statuses and endings, or raise ``TrialRecordSchemaError``.
+
+    A name outside the fixed allowlist is ``unknown`` before any length check: the model writes
+    the name, so its length must never be able to make the harness refuse its own record and
+    stop the cohort. Registered names are still length-checked.
+    """
     if type(observed) is not Observed:
         _invalid_trial_record()
     most = (1 + len(task.follow_ups)) * _MAX_RECORDED_TOOLS
     if type(observed.tools) is not tuple or len(observed.tools) > most:
         _invalid_trial_record()
-    if any(type(name) is not str or len(name) > _MAX_TOOL_NAME_LENGTH for name in observed.tools):
+    if any(type(name) is not str for name in observed.tools):
+        _invalid_trial_record()
+    safe_tools = [
+        name if name in FIXED_TOOL_ALLOWLIST else "unknown" for name in observed.tools
+    ]
+    if any(
+        len(name) > _MAX_TOOL_NAME_LENGTH
+        for name in observed.tools
+        if name in FIXED_TOOL_ALLOWLIST
+    ):
         _invalid_trial_record()
     if (
         type(observed.tool_status) is not tuple
@@ -833,10 +855,35 @@ def _validated_observation(observed: Observed, task: Task) -> tuple[list[str], l
     verdict = bool if task.intermediate_facts else type(None)
     if type(observed.intermediate_ok) is not verdict:
         _invalid_trial_record()
-    safe_tools = [
-        name if name in FIXED_TOOL_ALLOWLIST else "unknown" for name in observed.tools
-    ]
-    return safe_tools, list(observed.tool_status)
+    return safe_tools, list(observed.tool_status), _validated_endings(observed, safe_tools)
+
+
+def _validated_endings(observed: Observed, safe_tools: list[str]) -> list[str]:
+    """One known ending per call, agreeing with its status, or raise.
+
+    ``ok`` exactly when the status is ``ok``, ``none`` exactly when it is ``none``, and every
+    other ending exactly when it is ``error``. An ``Observed`` built without endings (None) is
+    read fail closed from its statuses: an error is a fault, an unknown name a policy word.
+    """
+    endings = observed.tool_ending
+    if endings is None:
+        return [
+            ToolEnding.POLICY_UNKNOWN_TOOL.value
+            if tool == "unknown"
+            else _FAIL_CLOSED_ENDING[status]
+            for tool, status in zip(safe_tools, observed.tool_status, strict=True)
+        ]
+    if (
+        type(endings) is not tuple
+        or len(endings) != len(observed.tool_status)
+        or any(type(word) is not str or word not in _TOOL_ENDINGS for word in endings)
+    ):
+        _invalid_trial_record()
+    for word, status in zip(endings, observed.tool_status, strict=True):
+        expected = word if word in (ToolEnding.OK, ToolEnding.NONE) else "error"
+        if status != expected:
+            _invalid_trial_record()
+    return list(endings)
 
 
 @dataclass(frozen=True)
@@ -904,6 +951,9 @@ class Observed:
     #: a tool result elided or clipped. A trial whose model never saw part of the
     #: conversation must not pool with one that did.
     history_trimmed: bool = False
+    #: How each call ended, one closed word per call, aligned with ``tools``. None means no
+    #: ending is known, and each is then read fail closed from its status.
+    tool_ending: tuple[str, ...] | None = None
 
 
 def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
@@ -990,7 +1040,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
     _validate_preflight_record(preflight, fixture_hash, protocol_hash)
     if type(endpoint) is not str or endpoint != LOOPBACK:
         raise TrialRecordSchemaError("endpoint must be the enforced loopback classification")
-    safe_tools, tool_statuses = _validated_observation(observed, canonical_task)
+    safe_tools, tool_statuses, tool_endings = _validated_observation(observed, canonical_task)
 
     return {
         "record_type": "evaluation_trial",
@@ -1019,7 +1069,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "allowlist": list(canonical_task.allowlist),
         "tools": safe_tools,
         "tool_status": tool_statuses,
-        "tool_ending": [_FAIL_CLOSED_ENDING[status] for status in tool_statuses],
+        "tool_ending": tool_endings,
         "steps": observed.steps,
         "execution_status": observed.execution_status,
         "answer_grounded": observed.answer_grounded,
@@ -1148,6 +1198,24 @@ def _tool_category(observation: str | None) -> str:
     return "error" if observation.startswith("Error:") else "ok"
 
 
+def _tool_ending(step: Step) -> str:
+    """One closed word for how a call ended (proposal A v2): the step's, or fail closed.
+
+    No observation is ``none``. A name outside the fixed allowlist is ``policy_unknown_tool``,
+    decided by the registration, not the text. Otherwise the word the agent stored, when it is
+    a known word; failing that, the existing ``Error:`` prefix gives ``fault`` and anything
+    else ``ok``. The observation is never stored.
+    """
+    if step.observation is None:
+        return ToolEnding.NONE.value
+    if step.action not in FIXED_TOOL_ALLOWLIST:
+        return ToolEnding.POLICY_UNKNOWN_TOOL.value
+    word = step.tool_ending
+    if type(word) is str and word in _TOOL_ENDINGS and word != ToolEnding.NONE:
+        return word
+    return _FAIL_CLOSED_ENDING[_tool_category(step.observation)]
+
+
 def _observe_revision() -> tuple[str, bool | str]:
     """The commit and tree state now, read from Git.
 
@@ -1237,7 +1305,7 @@ def _execution_status(
     *,
     agent_failed: bool,
     disallowed: tuple[str, ...],
-    statuses: tuple[str, ...],
+    endings: tuple[str, ...],
     exhausted: bool,
 ) -> str:
     """One status per trial, in precedence order.
@@ -1246,12 +1314,15 @@ def _execution_status(
     returns ``completed`` for a trial that did not get there. The order matters:
     a policy violation is reported as a violation even if the trial also ran
     out of steps, because the violation is the thing that must be counted.
+
+    Only a fault ending makes a trial ``tool_fault``; a trial whose calls were refused is
+    graded as completed or step_exhausted. A word outside the vocabulary counts as a fault.
     """
     if agent_failed:
         return AGENT_ERROR
     if disallowed:
         return POLICY_VIOLATION
-    if "error" in statuses:
+    if any(word not in _CONTINUING_ENDINGS for word in endings):
         return TOOL_FAULT
     if exhausted:
         return STEP_EXHAUSTED
@@ -1407,6 +1478,7 @@ def _run_trial(
     turns = _turn_tasks(task)
     tools: list[str] = []
     statuses: list[str] = []
+    endings: list[str] = []
     disallowed: list[str] = []
     grades: list[tuple[bool, bool]] = []
     #: What the tools showed the model. Held only until the trial is judged.
@@ -1429,6 +1501,7 @@ def _run_trial(
         called = [step.action for step in trace if step.action]
         tools += called
         statuses += [_tool_category(step.observation) for step in trace if step.action]
+        endings += [_tool_ending(step) for step in trace if step.action]
         # A route the agent answers itself sends the model nothing, so there is
         # no request to read: its answer carries the result whole.
         given = agent.given if agent.asked else [
@@ -1458,11 +1531,12 @@ def _run_trial(
     return Observed(
         tools=tuple(tools),
         tool_status=tuple(statuses),
+        tool_ending=tuple(endings),
         steps=steps,
         execution_status=_execution_status(
             agent_failed=agent_failed,
             disallowed=tuple(disallowed),
-            statuses=tuple(statuses),
+            endings=tuple(endings),
             exhausted=exhausted,
         ),
         # A turn that was never asked is not grounded.
@@ -1795,9 +1869,10 @@ def run_cohort(  # noqa: PLR0913, PLR0912, PLR0915 - the run's inputs, and one l
                         trial.accept(record)
                         records.append(record)
                         _verify_staged(entry.root, entry.spec)
-                        # A disallowed call stops that trial and is never retried; an
-                        # unexpected tool or server error stops the cohort, which the
-                        # run rules list among the conditions that make it incomplete.
+                        # A disallowed call stops that trial and is never retried; a
+                        # tool fault or a server error stops the cohort, which the run
+                        # rules list among the conditions that make it incomplete. A
+                        # refusal of the model's own input does not (proposal A v2).
                         if observed.execution_status in (TOOL_FAULT, AGENT_ERROR):
                             stopped_on = observed.execution_status
                             break

@@ -1915,11 +1915,11 @@ def test_an_unknown_execution_status_has_no_outcome() -> None:
 
 
 @pytest.mark.parametrize(
-    ("agent_failed", "disallowed", "statuses", "exhausted", "expected"),
+    ("agent_failed", "disallowed", "endings", "exhausted", "expected"),
     [
-        (True, ("calculate",), ("error",), True, "agent_error"),
-        (False, ("calculate",), ("error",), True, "policy_violation"),
-        (False, (), ("error",), True, "tool_fault"),
+        (True, ("calculate",), ("fault",), True, "agent_error"),
+        (False, ("calculate",), ("fault",), True, "policy_violation"),
+        (False, (), ("fault",), True, "tool_fault"),
         (False, (), ("ok",), True, "step_exhausted"),
         (False, (), ("ok",), False, "completed"),
     ],
@@ -1927,7 +1927,7 @@ def test_an_unknown_execution_status_has_no_outcome() -> None:
 def test_the_first_matching_stop_reason_wins(
     agent_failed: bool,
     disallowed: tuple[str, ...],
-    statuses: tuple[str, ...],
+    endings: tuple[str, ...],
     exhausted: bool,
     expected: str,
 ) -> None:
@@ -1935,7 +1935,7 @@ def test_the_first_matching_stop_reason_wins(
         cohort_module._execution_status(
             agent_failed=agent_failed,
             disallowed=disallowed,
-            statuses=statuses,
+            endings=endings,
             exhausted=exhausted,
         )
         == expected
@@ -2574,19 +2574,26 @@ def test_a_later_turn_still_runs_after_an_exhausted_one(
     assert result.records[0]["answer_grounded"] is True
 
 
-def test_a_tool_error_in_an_earlier_turn_marks_the_whole_trial(
+def test_a_refusal_in_an_earlier_turn_does_not_stop_the_trial_or_the_cohort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Proposal A v2, ruling 261: a missing path is a refusal of the model's input.
+
+    Until run 2 any ``Error:`` stopped the cohort; this test then said a tool error in an
+    earlier turn marks the whole trial. Now the trial goes on and is graded, and the record
+    keeps both facts: the ``error`` status and the ``refused_missing`` ending.
+    """
     task = _freeze(monkeypatch, _injected_task(follow_ups=1))
     missing = "Thought: look\nAction: read_file\nAction Input: grounding-cohort/absent.txt"
 
-    result, fake = _cohort(task, [missing, _says(0), _read_step(task), _says(1)], repeats=2)
+    result, fake = _cohort(task, [missing, _says(0), _read_step(task), _says(1)])
 
     assert len(fake.calls) == 4
-    assert result.stopped_on == "tool_fault"
+    assert result.stopped_on is None
     record = result.records[0]
-    assert record["execution_status"] == "tool_fault"
+    assert record["execution_status"] != "tool_fault"
     assert record["tool_status"] == ["error", "ok"]
+    assert record["tool_ending"] == ["refused_missing", "ok"]
 
 
 @pytest.mark.parametrize(
