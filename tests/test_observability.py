@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,51 @@ def _clean_logging() -> Iterator[None]:
 def read_lines(path: Path) -> list[dict[str, Any]]:
     """Read the test-only in-memory JSON-lines sink keyed by ``path``."""
     return read_memory_lines(path)
+
+
+def _hostile_schema_cases() -> list[tuple[str, str, str, bool]]:
+    samples: dict[str, tuple[tuple[str, bool], ...]] = {
+        "status": (("unregistered", False), ("zero-width", False), ("long", False)),
+        "duration_ms": (
+            ("negative", False),
+            ("nan", False),
+            ("infinity", False),
+            ("negative-zero", True),
+        ),
+        "step_count": (("bool", False), ("negative", False)),
+        "tool_name": (
+            ("unregistered", False),
+            ("zero-width", False),
+            ("long", False),
+        ),
+        "model_digest": (("malformed", False), ("long", False)),
+    }
+    return [
+        (event_name, field_name, sample_name, accepted)
+        for event_name, allowed_fields in sorted(obs._EVENT_FIELDS.items())
+        for field_name in sorted(allowed_fields)
+        for sample_name, accepted in samples[field_name]
+    ]
+
+
+def _hostile_value(field_name: str, sample_name: str) -> object:
+    values: dict[tuple[str, str], object] = {
+        ("status", "unregistered"): "not-a-status",
+        ("status", "zero-width"): "created\u200b",
+        ("status", "long"): "x" * 100_000,
+        ("duration_ms", "negative"): -1,
+        ("duration_ms", "nan"): float("nan"),
+        ("duration_ms", "infinity"): float("inf"),
+        ("duration_ms", "negative-zero"): -0.0,
+        ("step_count", "bool"): True,
+        ("step_count", "negative"): -1,
+        ("tool_name", "unregistered"): "model_written_tool",
+        ("tool_name", "zero-width"): "calcu\u200blate",
+        ("tool_name", "long"): "x" * 100_000,
+        ("model_digest", "malformed"): "not-a-sha256",
+        ("model_digest", "long"): "a" * 100_000,
+    }
+    return values[(field_name, sample_name)]
 
 
 def test_event_writes_one_json_object_per_line(tmp_path: Path) -> None:
@@ -243,6 +289,67 @@ def test_sanitizer_rejects_spoofed_string_subclasses() -> None:
     assert key_payload is not None
     assert "status" not in key_payload
     assert obs._sanitise_event(spoofed_event, {"status": "created"}) is None
+
+
+@pytest.mark.parametrize(
+    ("event_name", "field_name", "sample_name", "accepted"),
+    _hostile_schema_cases(),
+    ids=lambda value: str(value)[:80],
+)
+def test_every_event_field_rejects_hostile_values_and_keeps_the_closed_schema(
+    event_name: str, field_name: str, sample_name: str, accepted: bool
+) -> None:
+    fields: dict[Any, object] = {
+        "status": "created",
+        "duration_ms": 1.25,
+        "step_count": 0,
+        "tool_name": "calculate",
+        "model_digest": "a" * 64,
+        "not_allowed": "NOT_ALLOWED_FIELD_CANARY",
+        1: "NON_STRING_KEY_CANARY",
+    }
+    fields[field_name] = _hostile_value(field_name, sample_name)
+
+    payload = obs._sanitise_event(event_name, fields)
+
+    assert payload is not None
+    expected_fields = {"record_type", "event", "runtime_version"} | set(
+        obs._EVENT_FIELDS[event_name]
+    )
+    if not accepted:
+        expected_fields.remove(field_name)
+    assert set(payload) == expected_fields
+    assert payload["record_type"] == "operational_telemetry"
+    assert payload["event"] == event_name
+    assert payload["runtime_version"] == obs._RUNTIME_VERSION
+    assert "not_allowed" not in payload
+    assert all(type(key) is str for key in payload)
+    if "status" in payload:
+        assert type(payload["status"]) is str
+        assert payload["status"] in obs._STATUSES
+    if "duration_ms" in payload:
+        duration = payload["duration_ms"]
+        assert isinstance(duration, int | float)
+        assert not isinstance(duration, bool)
+        assert math.isfinite(duration)
+        assert duration >= 0
+    if "step_count" in payload:
+        assert type(payload["step_count"]) is int
+        assert payload["step_count"] >= 0
+    if "tool_name" in payload:
+        assert payload["tool_name"] in obs.FIXED_TOOL_NAMES
+    if "model_digest" in payload:
+        assert type(payload["model_digest"]) is str
+        assert obs._SHA256.fullmatch(payload["model_digest"]) is not None
+
+
+@pytest.mark.parametrize(
+    "event_name",
+    ["agent.not_registered", "agent.turn\u200b.start", "x" * 100_000],
+    ids=["unregistered", "zero-width", "long"],
+)
+def test_unregistered_or_malformed_event_names_are_dropped(event_name: str) -> None:
+    assert obs._sanitise_event(event_name, {"status": "started"}) is None
 
 
 def test_sanitizer_rejects_int_subclasses_for_step_count() -> None:
