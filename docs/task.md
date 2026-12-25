@@ -1764,3 +1764,58 @@ There is no eval lock.
 - removing the merged branches `aie/cohort-reporter` and `se/config-asserts-httpx` and their trees;
 - the remaining clean-up items;
 - Codex branches, the `CHANGELOG` date, `export_dataset.py`, the daily workflow, SAE Low 5, and Linux/macOS use.
+
+**Rulings 245-247 (2026-12-25, PM 07 chat; decision sheet `docs/pm/cohort-gates-2026-12-25.md`, local).**
+PM MEASURED at `7df0a7e`: no real `observe_model` existed, only test fakes; nothing outside the tests called `run_cohort`, so there was no runner; `ExpiredRunsError` was re-raised with no caller to handle it.
+- **245** "ก. ReAct อย่างเดียว" (Gate 1): the first cohort is the ReAct arm only. A structured arm is decided after the ReAct results (contract line 101). The probe result is kept as evidence.
+- **246** "ก. SE สร้าง" (Gate 2): SE builds a real model observer on the probe's loopback-only client. In SE 07's own chat the owner approved the read-only `GET /api/tags` and `/api/version`; SE 07 reports the answer "A) อนุญาต" (REPORTED).
+- **247** "ก. SE สร้าง runner" (Gate 3): SE builds a thin runner. On `ExpiredRunsError` it prints a fixed line that names `scripts/eval_retention.py`, starts nothing and deletes nothing.
+
+**SE 07 slice: observer and runner.** Branch `se/cohort-runner`, three commits on `7df0a7e`:
+- `4866800`: `scripts/model_observer.py` and its tests.
+- `2dce237`: `scripts/run_cohort.py` and its tests.
+- `463d9c3`: tests only, for the SAE Low and Info I3.
+
+The branch adds 4 new files, +1486 lines, and changes no existing file.
+- **Observer:** `LoopbackModelObserver(base_url, tag)()` returns `("sha256:<64 hex>", version)`. It uses `build_local_http_client` with no redirects and no retry, a 30.0 s timeout per read, and a streamed body bound. It fails closed with 10 fixed reasons and no server text.
+- **Runner:**
+  - `check` is the default and opens no connection. It needs a clean known commit, `load_bank(pin=FROZEN_BANK_SHA256)` and `check_records_root`, and builds the frozen preflight. It requires 12 tasks × 3 = 36 and prints only `protocol_sha256`.
+  - `--run` takes the lock exclusively and wires the real client, observer and `RunRecorder(observer_kind="real")`. It removes the lock on every path and quiets the `openai`, `httpx` and `httpcore` loggers while it runs.
+  - Exit codes: 0 / 1 / 2 / 3 / 4 / 130.
+- **PM MEASURED at `2dce237`** (`.scratch/pm-docs`, under the port guard):
+  - ruff clean; mypy win32 and linux, 88 files; the new tests 88 passed; full pytest 2926 passed, 8 skipped, 0 connections.
+  - Five planted faults went red: dirty tree accepted, expired mapped to exit 0, repeats minus 1, ambiguous tag accepted, and `/api/tags` read under `/v1`. Hashes were restored.
+- **SAE 01 second read** (`.scratch/sae-review/REPORT-cohort-runner.md`): APPROVE, with 1 Low and 7 Info.
+  - SAE also ran check mode against the real bank: exit 0, 0 connections, hash only.
+  - **Low:** the logger quieting (`run_cohort.py:291-294`) had no test, and SAE showed a prompt marker reaching a DEBUG log without it.
+  - **I3:** the 36-trial guard had no test.
+  - The PM reproduced both: with the quieting removed, all 21 runner tests stayed green, and the same with the guard replaced by `if False:`.
+  - Other Info: I1, the timeout applies per read; I5, Ctrl-C just after `take_lock` leaves a stale lock, which fails closed; I6, `protocol_sha256` includes the commit, so take it at the snapshot.
+- **Owner "ให้ SE 07 แก้ก่อน":** `463d9c3` adds the two tests (tests only; `run_cohort.py` sha256 `31ed07ec…` unchanged).
+  - **PM MEASURED:** the two files 93 passed with 0 connections, and both former green mutations now go red.
+  - SE 07 reports, and the push hook confirmed: full pytest 2931 passed.
+- **Merge (owner "Push + PR", then "Merge เมื่อผ่าน"):**
+  - A counts-only sealed scan over `7df0a7e..463d9c3` found 0 hits, and the control branch still hit.
+  - The PM pushed from a tree whose HEAD was `463d9c3`. The hook ran: ruff and mypy clean (88 files), pytest 2931 passed, 8 skipped.
+  - PRs: mntoyg #38 and organization #49. The hosted checks passed on both (5 of 5).
+  - Integration was fast-forwarded `7df0a7e..463d9c3` on origin, then organization. Both pushes re-ran the hook gates with 2931 passed. `ls-remote` was equal, `ff_guard.py` was silent, and the main checkout was fast-forwarded.
+  - Both PRs show MERGED.
+- **SE 07's own slip (reported):** `git worktree remove .scratch/se-config-httpx` failed with "Filename too long" after git had unregistered the tree. The folder is still on disk. Its branch is merged, so no work is lost. It needs a long-path delete by the owner.
+- **Open choices, for Gate 4:**
+  - the task order `(*TASKS, *bank.tasks)`, which enters `protocol_sha256`;
+  - `COHORT_ID` "pilot-react-baseline";
+  - the observer timeout of 30 s;
+  - the bare runtime version "0.40.25", whose live form is UNVERIFIED;
+  - the constants held in the runner.
+
+  SAE sees no problem with any of them.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are at `463d9c3` on both remotes. `main` is unchanged. There is no eval lock. The `export_dataset.py` line is untouched.
+**Next: Gate 4, the snapshot freeze** (decision sheet option A):
+- a clean worktree at the merged commit;
+- AIE takes `protocol_sha256` from `python scripts/run_cohort.py` check mode;
+- PM re-checks the bank pin, the fixture pin, the reporter `94efb29e…`, the digest and the version, plus one live read of `/api/tags` and `/api/version` under the eval lock;
+- the owner rules "freeze";
+- the run happens only from that worktree.
+
+**Backlog:** the `httpcore` declaration; the probe's `_get_json` reading a whole reply (Low); removing the merged branches and trees, including the leftover `.scratch/se-config-httpx`; the rest of the clean-up.
