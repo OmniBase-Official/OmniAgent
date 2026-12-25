@@ -1010,11 +1010,13 @@ def test_trial_record_normalizes_untrusted_tool_name_in_serialized_output() -> N
         preflight=_preflight(),
         fixture_hash="f" * 64,
         protocol_hash="e" * 64,
-        observed=_observed(tools=(canary,)),
+        # An unregistered name is always refused, so its call's status is an error.
+        observed=_observed(tools=(canary,), tool_status=("error",)),
     )
     serialized = json.dumps(record)
 
     assert record["tools"] == ["unknown"]
+    assert record["tool_ending"] == ["policy_unknown_other"]
     assert canary not in serialized
 
 

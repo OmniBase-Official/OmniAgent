@@ -64,11 +64,14 @@ def _raise(error: BaseException) -> object:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_endings_are_the_records_closed_vocabulary() -> None:
+def test_the_endings_are_the_records_vocabulary_with_the_placeholder_swapped() -> None:
+    """A record never holds ``policy_unknown_tool``: rule B's three words stand for it."""
     sys.path.insert(0, str(PROJECT / "scripts"))
     from eval_records import TOOL_ENDINGS  # noqa: PLC0415 - scripts are not a package
 
-    assert {word.value for word in ToolEnding} == TOOL_ENDINGS
+    rule_b = {"policy_unknown_final_like", "policy_unknown_near", "policy_unknown_other"}
+    dispatched = {word.value for word in ToolEnding}
+    assert (dispatched - {"policy_unknown_tool"}) | rule_b == TOOL_ENDINGS
 
 
 # --------------------------------------------------------------------------- #

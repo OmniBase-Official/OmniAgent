@@ -22,6 +22,7 @@ import json
 import re
 import secrets
 import stat
+import string
 import subprocess
 import sys
 import tempfile
@@ -635,6 +636,79 @@ _TOOL_ENDINGS = frozenset(word.value for word in ToolEnding)
 #: The endings that let a trial go on: a refusal of the model's input, a policy word (whose
 #: trial a disallowed name already ends), success, or no observation. Anything else is a fault.
 _CONTINUING_ENDINGS = _TOOL_ENDINGS - {ToolEnding.FAULT.value}
+
+# Rule B v1.1 (owner rulings 264 and 266): one content-free word for an unregistered tool name.
+#: The three words that stand in a record for ``policy_unknown_tool``, the dispatcher's word.
+POLICY_UNKNOWN_FINAL_LIKE = "policy_unknown_final_like"
+POLICY_UNKNOWN_NEAR = "policy_unknown_near"
+POLICY_UNKNOWN_OTHER = "policy_unknown_other"
+_UNKNOWN_NAME_WORDS = frozenset(
+    {POLICY_UNKNOWN_FINAL_LIKE, POLICY_UNKNOWN_NEAR, POLICY_UNKNOWN_OTHER}
+)
+#: The words a record may carry: the dispatcher's, with the placeholder swapped for rule B's.
+_RECORD_ENDINGS = (_TOOL_ENDINGS - {ToolEnding.POLICY_UNKNOWN_TOOL.value}) | _UNKNOWN_NAME_WORDS
+#: Step 1: a raw name longer than this, in code points, is ``other`` with no further work.
+_UNKNOWN_NAME_CAP = 64
+#: Step 2: the only characters kept, before an ASCII-only lowercase.
+_ASCII_ALNUM = frozenset(string.ascii_letters + string.digits)
+#: Step 4: exact final-like names, and the prefixes that make a name final-like.
+_FINAL_LIKE_NAMES = frozenset(
+    {"none", "na", "noaction", "respond", "reply", "done", "finish", "stop"}
+)
+_FINAL_LIKE_PREFIXES = ("final", "answer")
+#: Step 5: the edit distance that is still near, and the shortest name that counts when it
+#: sits inside a registered name. Read at call time, so a test can aim at step 3 alone.
+_NEAR_DISTANCE = 2
+_CONTAINMENT_MINIMUM = 4
+
+
+def _normalised_name(raw: str) -> str:
+    """Step 2: keep the 62 ASCII letters and digits, then lowercase (ASCII only by then)."""
+    return "".join(character for character in raw if character in _ASCII_ALNUM).lower()
+
+
+#: Step 5's registered set: all seven fixed tools, normalised, whatever a task allows.
+_REGISTERED_NORMALISED = frozenset(_normalised_name(name) for name in FIXED_TOOL_ALLOWLIST)
+
+
+def _levenshtein(first: str, second: str) -> int:
+    """Unit-cost insert, delete and substitute, no transpositions, in two rows."""
+    previous = list(range(len(second) + 1))
+    for row, left in enumerate(first, start=1):
+        current = [row]
+        for column, right in enumerate(second, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (left != right),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _unknown_name_word(raw: str) -> str:
+    """Rule B v1.1, section 1: the word for a raw name outside the fixed allowlist.
+
+    The first step that decides wins. Only the word leaves this function; the name is never
+    stored, logged or put in an exception. The caller checks the type first.
+    """
+    if len(raw) > _UNKNOWN_NAME_CAP:
+        return POLICY_UNKNOWN_OTHER
+    name = _normalised_name(raw)
+    if not name:
+        return POLICY_UNKNOWN_OTHER
+    if name in _FINAL_LIKE_NAMES or name.startswith(_FINAL_LIKE_PREFIXES):
+        return POLICY_UNKNOWN_FINAL_LIKE
+    for registered in _REGISTERED_NORMALISED:
+        if (
+            _levenshtein(name, registered) <= _NEAR_DISTANCE
+            or (len(name) >= _CONTAINMENT_MINIMUM and name in registered)
+            or registered in name
+        ):
+            return POLICY_UNKNOWN_NEAR
+    return POLICY_UNKNOWN_OTHER
 _EXECUTION_STATUSES = frozenset(
     {COMPLETED, POLICY_VIOLATION, STEP_EXHAUSTED, TOOL_FAULT, AGENT_ERROR}
 )
@@ -800,7 +874,9 @@ def _validated_observation(
 
     A name outside the fixed allowlist is ``unknown`` before any length check: the model writes
     the name, so its length must never be able to make the harness refuse its own record and
-    stop the cohort. Registered names are still length-checked.
+    stop the cohort. Registered names are still length-checked. In between, rule B's word is
+    computed for each unknown name, here and nowhere else (SAE 02, finding 2); only the word
+    is kept.
     """
     if type(observed) is not Observed:
         _invalid_trial_record()
@@ -809,6 +885,11 @@ def _validated_observation(
         _invalid_trial_record()
     if any(type(name) is not str for name in observed.tools):
         _invalid_trial_record()
+    unknown_words = {
+        index: _unknown_name_word(name)
+        for index, name in enumerate(observed.tools)
+        if name not in FIXED_TOOL_ALLOWLIST
+    }
     safe_tools = [
         name if name in FIXED_TOOL_ALLOWLIST else "unknown" for name in observed.tools
     ]
@@ -855,35 +936,51 @@ def _validated_observation(
     verdict = bool if task.intermediate_facts else type(None)
     if type(observed.intermediate_ok) is not verdict:
         _invalid_trial_record()
-    return safe_tools, list(observed.tool_status), _validated_endings(observed, safe_tools)
+    endings = _validated_endings(observed, safe_tools, unknown_words)
+    return safe_tools, list(observed.tool_status), endings
 
 
-def _validated_endings(observed: Observed, safe_tools: list[str]) -> list[str]:
-    """One known ending per call, agreeing with its status, or raise.
+def _validated_endings(
+    observed: Observed, safe_tools: list[str], unknown_words: dict[int, str]
+) -> list[str]:
+    """The recorded endings: one known word per call, agreeing with its status, or raise.
 
-    ``ok`` exactly when the status is ``ok``, ``none`` exactly when it is ``none``, and every
-    other ending exactly when it is ``error``. An ``Observed`` built without endings (None) is
-    read fail closed from its statuses: an error is a fault, an unknown name a policy word.
+    The dispatcher's ``policy_unknown_tool`` at an unknown name becomes that name's rule B word
+    (``unknown_words``). Then: every word is a record word; ``ok`` exactly when the status is
+    ``ok``, ``none`` exactly when it is ``none``, every other word exactly when it is
+    ``error``; and ``unknown`` exactly when the word is one of rule B's three (SAE 02, 2c). An
+    ``Observed`` built without endings (None) is read fail closed from its statuses.
     """
-    endings = observed.tool_ending
-    if endings is None:
-        return [
+    given = observed.tool_ending
+    if given is None:
+        given = tuple(
             ToolEnding.POLICY_UNKNOWN_TOOL.value
             if tool == "unknown"
             else _FAIL_CLOSED_ENDING[status]
             for tool, status in zip(safe_tools, observed.tool_status, strict=True)
-        ]
+        )
     if (
-        type(endings) is not tuple
-        or len(endings) != len(observed.tool_status)
-        or any(type(word) is not str or word not in _TOOL_ENDINGS for word in endings)
+        type(given) is not tuple
+        or len(given) != len(observed.tool_status)
+        or any(type(word) is not str or word not in _TOOL_ENDINGS for word in given)
     ):
+        _invalid_trial_record()
+    endings = [
+        unknown_words[index]
+        if word == ToolEnding.POLICY_UNKNOWN_TOOL and index in unknown_words
+        else word
+        for index, word in enumerate(given)
+    ]
+    if any(word not in _RECORD_ENDINGS for word in endings):
         _invalid_trial_record()
     for word, status in zip(endings, observed.tool_status, strict=True):
         expected = word if word in (ToolEnding.OK, ToolEnding.NONE) else "error"
         if status != expected:
             _invalid_trial_record()
-    return list(endings)
+    for tool, word in zip(safe_tools, endings, strict=True):
+        if (tool == "unknown") != (word in _UNKNOWN_NAME_WORDS):
+            _invalid_trial_record()
+    return endings
 
 
 @dataclass(frozen=True)
@@ -1202,9 +1299,10 @@ def _tool_ending(step: Step) -> str:
     """One closed word for how a call ended (proposal A v2): the step's, or fail closed.
 
     No observation is ``none``. A name outside the fixed allowlist is ``policy_unknown_tool``,
-    decided by the registration, not the text. Otherwise the word the agent stored, when it is
-    a known word; failing that, the existing ``Error:`` prefix gives ``fault`` and anything
-    else ``ok``. The observation is never stored.
+    decided by the registration, not the text; the record validation swaps it for rule B's
+    word. Otherwise the word the agent stored, when it is a known word; failing that, the
+    existing ``Error:`` prefix gives ``fault`` and anything else ``ok``. The observation is
+    never stored.
     """
     if step.observation is None:
         return ToolEnding.NONE.value

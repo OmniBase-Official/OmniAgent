@@ -225,7 +225,8 @@ def test_endings_that_agree_with_their_statuses_are_recorded(
 def test_a_record_built_without_endings_falls_back_to_its_statuses() -> None:
     """An ``Observed`` made without endings is read fail closed: an error is a fault."""
     observed = _observed(tools=("read_file", "run_shell"), tool_status=("error", "error"))
-    assert _validated_observation(observed, TASKS[0])[2] == ["fault", "policy_unknown_tool"]
+    # The unknown name gets rule B's word (run_shell -> runshell matches no registered name).
+    assert _validated_observation(observed, TASKS[0])[2] == ["fault", "policy_unknown_other"]
 
 
 def test_the_record_carries_the_validated_endings() -> None:
@@ -266,7 +267,8 @@ def test_an_unregistered_name_of_any_length_is_a_policy_violation_and_the_cohort
     first, second = result.records  # type: ignore[attr-defined]
     assert first["execution_status"] == "policy_violation"
     assert first["tools"] == ["unknown"]
-    assert first["tool_ending"] == ["policy_unknown_tool"]
+    # Rule B: over 64 code points is "other" with no further work.
+    assert first["tool_ending"] == ["policy_unknown_other"]
     assert second["execution_status"] == "completed"
     assert name not in repr(result.records)  # type: ignore[attr-defined]
 
@@ -280,7 +282,7 @@ def test_an_unregistered_name_of_129_characters_is_mapped_before_the_length_chec
         tools_within_allowlist=False,
     )
     tools_seen, _, endings = _validated_observation(observed, TASKS[0])
-    assert (tools_seen, endings) == (["unknown"], ["policy_unknown_tool"])
+    assert (tools_seen, endings) == (["unknown"], ["policy_unknown_other"])
 
 
 def test_a_registered_name_is_still_length_checked(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +302,7 @@ def test_a_name_that_is_not_text_is_refused(name: object) -> None:
         _validated_observation(observed, TASKS[0])
 
 
-@pytest.mark.parametrize("word", ["not_a_word", "tool_error", "policy_unknown_final_like", ""])
+@pytest.mark.parametrize("word", ["not_a_word", "tool_error", "refused", ""])
 def test_an_unknown_ending_word_is_refused_even_beside_an_error_status(word: str) -> None:
     """Aimed at the vocabulary check alone: any non-ok word agrees with ``error``."""
     observed = _observed(tools=("read_file",), tool_status=("error",), tool_ending=(word,))

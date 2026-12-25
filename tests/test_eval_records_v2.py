@@ -224,7 +224,7 @@ def test_the_version_1_names_keep_their_version_1_values() -> None:
     assert EVALUATION_TRIAL_KEYS | {"tool_ending"} == EVALUATION_TRIAL_KEYS_V2
 
 
-def test_the_ending_vocabulary_is_table_1_2_closed_set() -> None:
+def test_the_ending_vocabulary_is_table_1_2_with_rule_bs_three_words() -> None:
     assert {
         "ok",
         "refused_path",
@@ -234,7 +234,9 @@ def test_the_ending_vocabulary_is_table_1_2_closed_set() -> None:
         "refused_long_read",
         "refused_argument",
         "refused_input",
-        "policy_unknown_tool",
+        "policy_unknown_final_like",
+        "policy_unknown_near",
+        "policy_unknown_other",
         "policy_not_allowed",
         "fault",
         "none",
@@ -273,7 +275,7 @@ def test_version_2_accepts_tool_fault_as_a_status_and_a_stop_reason() -> None:
         ["tool_error"],
         ["error"],
         ["refused"],
-        ["policy_unknown_final_like"],
+        ["policy_unknown_tool"],
         ["OK"],
         ["ok "],
         [],

@@ -148,7 +148,8 @@ EVALUATION_TRIAL_KEYS_V2 = EVALUATION_TRIAL_KEYS | {"tool_ending"}
 
 #: The closed words of ``tool_ending`` (schema version 2). The code path that ends a call picks
 #: the word; it is never derived from the observation text, except that an ``Error:`` with no
-#: word set is ``fault`` (fail closed).
+#: word set is ``fault`` (fail closed). An unregistered name has one of rule B's three words
+#: (owner rulings 264 and 266), never the dispatcher's ``policy_unknown_tool``.
 TOOL_ENDINGS = frozenset(
     {
         "ok",
@@ -159,7 +160,9 @@ TOOL_ENDINGS = frozenset(
         "refused_long_read",
         "refused_argument",
         "refused_input",
-        "policy_unknown_tool",
+        "policy_unknown_final_like",
+        "policy_unknown_near",
+        "policy_unknown_other",
         "policy_not_allowed",
         "fault",
         "none",
