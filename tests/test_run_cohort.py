@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import socket
 import sys
 import tomllib
@@ -511,3 +512,88 @@ def test_the_real_client_and_observer_share_one_loopback_endpoint(
     assert set(paths) == {"/api/version", "/api/tags", "/v1/chat/completions"}
     assert read_run(the_run(setup)).manifest["observer_kind"] == "real"
     assert not setup.lock.exists()
+
+
+# --------------------------------------------------------------------------- #
+# nothing a trial sends reaches a log, and the pilot must be 36 trials
+# --------------------------------------------------------------------------- #
+
+PROMPT_CANARY = "PROMPTCANARY3W"
+
+
+def test_a_debug_log_holds_no_prompt_and_the_logger_levels_come_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def mark(tasks: list[dict[str, Any]], _files: object) -> None:
+        for task in tasks:
+            task["prompt"] = f"Reference {PROMPT_CANARY}. {task['prompt']}"
+
+    bank = _bank_dir(tmp_path, mark)
+    monkeypatch.setattr(grounding_cohort, "FROZEN_BANK_SHA256", bank_sha256(bank))
+    setup = Setup(repo=make_repo(tmp_path), bank=bank)
+    server = FakeServer()
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _self, request: server.handle(request)
+    )
+    # What an operator's environment might set: everything at DEBUG, two levels chosen by hand.
+    caplog.set_level(logging.DEBUG)
+    names = ("openai", "httpx", "httpcore")
+    for logger in (logging.getLogger(name) for name in names):
+        monkeypatch.setattr(logger, "level", logger.level)
+    logging.getLogger("openai").setLevel(logging.DEBUG)
+    logging.getLogger("httpx").setLevel(5)
+    before = [logging.getLogger(name).level for name in names]
+
+    code = runner.main(
+        ["--run"],
+        repository=setup.repo,
+        bank_directory=setup.bank,
+        observe_revision=lambda: REVISION,
+    )
+
+    out, err = capsys.readouterr()
+    assert code == runner.EXIT_OK
+    sent = [
+        r.content.decode("utf-8") for r in server.requests if r.url.path.endswith("/completions")
+    ]
+    assert any(PROMPT_CANARY in body for body in sent), "the canary never reached a request"
+    assert [r for r in caplog.records if PROMPT_CANARY in r.getMessage()] == []
+    assert PROMPT_CANARY not in out + err
+    assert [logging.getLogger(name).level for name in names] == before
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ([], "one-task-short"),
+        ([], "one-task-extra"),
+        (["--run"], "one-task-short"),
+        (["--run"], "one-task-extra"),
+    ],
+)
+def test_a_task_set_that_is_not_36_trials_is_refused_before_any_client(
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    socket_attempts: list[object],
+    case: tuple[list[str], str],
+) -> None:
+    argv, change = case
+    real = runner.pilot_tasks
+
+    def wrong(bank: Any) -> tuple[Any, ...]:
+        tasks = real(bank)
+        return tasks[:-1] if change == "one-task-short" else (*tasks, tasks[0])
+
+    monkeypatch.setattr(runner, "pilot_tasks", wrong)
+
+    code = call(setup, argv, observer_factory=never, client_factory=never, recorder_factory=never)
+
+    assert code == runner.EXIT_REFUSED
+    assert capsys.readouterr().out == "refused: the pilot is not 36 trials\n"
+    assert socket_attempts == []
+    assert not setup.lock.exists()
+    assert not records_root(setup.repo).exists()
