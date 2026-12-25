@@ -2000,3 +2000,25 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
 - AIE writes reporter v2 and SAE reads it; the owner freezes its hash and the run 3 snapshot.
 - Run 3 on the owner's word.
 - Open owner question from SAE: whether root `AGENTS.md` gains the same chat-language line.
+
+**PM 08 takes over; rule B reviewed and pinned (2026-12-25, PM 08 chat; decision sheet `docs/pm/cohort-gates-2026-12-25.md`).**
+- PM 08 re-checked the hand-off state (MEASURED): integration `0a11150` on both remotes; register `6a9d35b` on both remotes; the control branch `aie/slice4-bank` is local only; no eval lock; the proposal A v2 and rule B v1 hashes match.
+- The chair sessions named at hand-off (SAE 01, AIE 05, SE 07, PM 07) could not be reached, and PM 07's scratchpad (with `count_sealed15/16.py` and `guarded_pytest.py`) is gone. PM 08 rebuilt a counts-only sealed scan at `.scratch/pm-probe/sealed_scan.py`: the control branch hits (367 from its merge base, 169 from `0a11150`); `463d9c3..f158116`, `fcb7316..f158116` and `f158116..0a11150` give 0. Limits: a sealed value already in the base, or shorter than 6 characters, is not detected; worktree mode has no positive control.
+- New sessions: SAE 02 (rule B review), AIE 06 (question 3, re-freeze), SE 08 (proposal A slices 1-5, brief `docs/pm/se-proposal-a-2026-12-25-prompt.md` revision 2, limited to slices 1-5 at the owner's request), and an SE reviewer for five Codex branches of 2026-12-25 (none pushed).
+- **SAE 02 review of rule B v1** (`.scratch/sae-review/REPORT-rule-b.md`, sha256 `f785dddee2c01f1cdb5cbe1fed0a77a32361953d2a63aa393f302acfb3348828`): **APPROVE**, with two Low findings as conditions on SE's rule B slice and one question.
+  - Finding 1: the 49 vectors cannot tell filter-first from lower-first, casefold-first or a cap after strip; SE adds five discriminating vectors with those mutations. PM 08 reproduced it with its own probe (each wrong order 0 red on the 49 rows, red on the new vectors).
+  - Finding 2: type check before the word (they share `grounding_cohort.py:795`), one computing site, a v2 vocabulary without `policy_unknown_tool`, and the cross-check `unknown` if and only if a rule B word. PM 08 confirmed 2a by reading.
+  - NFKC: acceptable without it. Data leak and cost: no finding (cap first; the word never reaches the model or a log).
+  - Question 3: `near` merges names near an offered tool and near a hidden one.
+- AIE 06 answered question 3 (`.scratch/aie-threshold/ANSWER-rule-b-q3.md`, sha256 `5b775aaa07adf56c038c59cf36bb51ceec8518f2848608e81ffd505116f0ef8d`): no split, because both kinds of `near` sit on the same side of the H1/H2 line.
+- **265** "ไม่แยก + ข้อ 2.5": `near` is not split into offered and hidden. AIE 06 adds a section 4 bullet recording the limit and rewords the section 2.5 sentence, with no change to any step, choice or vector, and re-freezes the rule.
+  - Done (PM MEASURED): rule B v1.1, sha256 `8d831914f433a12a4438738331afba21467278ce7c672d6e60738dc15e889dc8`, 16536 bytes, LF. The diff from v1 (`676d1ed5…`) is 6 insertions and 4 deletions in three places; the 49-row table and section 1 are byte-identical; `check_rule_b.py` (`f6856234…`) gives 49 of 49.
+- **266** "Pin เลย": rule B v1.1 is pinned at `8d831914…9dc8`. SE's rule B slice codes from this hash only; its brief is `docs/pm/se-proposal-a-slice6-ruleb-2026-12-25-prompt.md`, sent after PM 08 verifies slices 1-5.
+
+**State (MEASURED 2026-12-25).** Integration and the main checkout are still at `0a11150`. No eval lock. Nothing of proposal A is committed yet as far as PM 08 has verified.
+**Next:**
+- SE 08 finishes slices 1-5; PM 08 re-runs the gates and mutations; then slice 6 (rule B v1.1), then a brief for slices 7-8 (protocol-hash marker and `COHORT_ID`, contract amendment).
+- SAE second read; push, PR and merge on the owner's word.
+- A fresh AIE session writes reporter v2 (brief `docs/pm/aie-reporter-v2-2026-12-25-prompt.md`) on the base PM 08 names; SAE reads it; the owner freezes its hash and the run 3 snapshot.
+- The SE reviewer's report on the five Codex branches; PM 08 re-runs it. Codex work merges only after run 3 or before a freeze.
+- Run 3 on the owner's word.
