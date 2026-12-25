@@ -43,9 +43,10 @@ from tools import (
     FIXED_TOOL_ALLOWLIST,
     NO_ARG_INPUTS,
     TOOLS,
+    ToolEnding,
     describe_tools,
+    dispatch,
     inspect_default_model_cli,
-    run_tool,
     tool_names,
 )
 
@@ -637,6 +638,10 @@ class Step(BaseModel):
     ignored_actions: tuple[str, ...] = ()
     action_input: str | None = None
     observation: str | None = None
+    #: How the tool call ended, as the code path that ended it named it (proposal A v2): the
+    #: dispatcher's word, ``policy_not_allowed`` when the agent refused the call itself, or
+    #: None when no site named one, which an evaluator reads as a fault for an ``Error:``.
+    tool_ending: str | None = None
     final_answer: str | None = None
     raw: str = ""
 
@@ -1184,6 +1189,8 @@ class ReActAgent:
         if wants_model_cli and not answer.startswith("Error:"):
             model_cli = inspect_default_model_cli()
             answer = f"{model_cli}\n\n{observation}"
+            # The step now holds text no dispatched call returned: no site named its ending.
+            step.tool_ending = None
         step.observation = answer
         self._trace_observation(answer)
         obs.event(
@@ -1258,16 +1265,19 @@ class ReActAgent:
 
         started = time.perf_counter()
         if permitted:
-            observation = run_tool(
+            result = dispatch(
                 tool_name,
                 step.action_input or "",
                 allowed_tools=self.allowed_tools,
             )
+            observation, ending = result.text, result.ending.value
         else:
             observation = "Error: tool is not allowed for this task."
+            ending = ToolEnding.POLICY_NOT_ALLOWED.value
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
 
         step.observation = observation
+        step.tool_ending = ending
         failed = observation.startswith("Error:")
         obs.event(
             "agent.tool.result",

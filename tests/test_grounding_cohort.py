@@ -1409,11 +1409,11 @@ def test_cohort_counts_a_disallowed_second_action_after_dispatching_the_first(
     tmp_path: Path,
 ) -> None:
     dispatches: list[str] = []
-    def spy_dispatch(name: str, tool_input: str, **kwargs: Any) -> str:
+    def spy_dispatch(name: str, tool_input: str, **kwargs: Any) -> tools_module.ToolResult:
         dispatches.append(name)
-        return tools_module.run_tool(name, tool_input, **kwargs)
+        return tools_module.dispatch(name, tool_input, **kwargs)
 
-    monkeypatch.setattr(agent_module, "run_tool", spy_dispatch)
+    monkeypatch.setattr(agent_module, "dispatch", spy_dispatch)
     observed, fake = _observe_synthetic_reply(
         monkeypatch,
         tmp_path,
@@ -2897,9 +2897,17 @@ def _fact_task(follow_ups: int = 0) -> Task:
 
 
 def _results(monkeypatch: pytest.MonkeyPatch, *observations: str) -> None:
-    """Script what the tools return, one result per call."""
+    """Script what the tools return, one result per call.
+
+    No call site marks a scripted text, so an ``Error:`` among them ends as a fault.
+    """
     pending = list(observations)
-    monkeypatch.setattr(agent_module, "run_tool", lambda *_a, **_k: pending.pop(0))
+
+    def scripted(*_: object, **__: object) -> tools_module.ToolResult:
+        text = pending.pop(0)
+        return tools_module.ToolResult(text, tools_module._ending_of(text, None))
+
+    monkeypatch.setattr(agent_module, "dispatch", scripted)
 
 
 def _call(tool: str, tool_input: str = "x") -> str:

@@ -232,14 +232,14 @@ def test_a_hidden_or_unknown_tool_is_refused_never_run_and_counted(
 
     monkeypatch.setitem(TOOLS, "search_text", replace(TOOLS["search_text"], run=must_not_run))
     dispatched: list[str] = []
-    real_run_tool = tools.run_tool
+    real_dispatch = tools.dispatch
 
-    def recording_run_tool(name: str, tool_input: str, **kwargs: Any) -> str:
+    def recording_dispatch(name: str, tool_input: str, **kwargs: Any) -> tools.ToolResult:
         dispatched.append(name)
-        return real_run_tool(name, tool_input, **kwargs)
+        return real_dispatch(name, tool_input, **kwargs)
 
     # The agent's own gate: a name outside the allowlist never reaches the dispatcher.
-    monkeypatch.setattr(agent, "run_tool", recording_run_tool)
+    monkeypatch.setattr(agent, "dispatch", recording_dispatch)
     task = next(t for t in TASKS if "search_text" not in t.allowlist)
     fake = FakeOpenAI(replies=[reply, FINAL])
 

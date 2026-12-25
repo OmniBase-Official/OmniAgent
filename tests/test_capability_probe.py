@@ -757,7 +757,8 @@ def test_the_returned_call_is_never_executed(
         return "ran"
 
     monkeypatch.setattr(tools, "run_tool", never)
-    monkeypatch.setattr(agent, "run_tool", never)
+    monkeypatch.setattr(tools, "dispatch", never)
+    monkeypatch.setattr(agent, "dispatch", never)
     reply = completion(name="read_file", arguments=json.dumps({"path": str(target)}))
 
     run = probe_run(FakeServer(reply=reply))

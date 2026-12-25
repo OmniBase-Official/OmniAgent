@@ -14,12 +14,12 @@ id    guard                        what only it can cause
 G2a   ``ReActAgent.__init__``      ``allowed_tools`` can never hold a name
       intersects with the fixed    outside the fixed allowlist
       allowlist
-G2b   ``_invoke_tool`` permitted   ``run_tool`` is never *called* for a tool
+G2b   ``_invoke_tool`` permitted   ``dispatch`` is never *called* for a tool
                                    outside ``allowed_tools``
-G2c   ``run_tool`` fixed check     a tool outside the fixed allowlist is
+G2c   ``dispatch`` fixed check     a tool outside the fixed allowlist is
                                    refused as *unknown*, even when a caller
                                    names it in ``allowed_tools``
-G2d   ``run_tool`` per-task check  a fixed-allowlist tool outside this task's
+G2d   ``dispatch`` per-task check  a fixed-allowlist tool outside this task's
                                    subset is refused and its body never runs
 G2e   run loop stop                the loop ends the turn with ``""`` and no
                                    Observation reaches the scratchpad
@@ -45,7 +45,14 @@ import pytest
 import agent as agent_module
 from agent import AgentConfig, ReActAgent, Step
 from tests.fakes import FakeOpenAI
-from tools import FIXED_INTERNAL_CAPABILITY_ALLOWLIST, FIXED_TOOL_ALLOWLIST, TOOLS, run_tool
+from tools import (
+    FIXED_INTERNAL_CAPABILITY_ALLOWLIST,
+    FIXED_TOOL_ALLOWLIST,
+    TOOLS,
+    ToolResult,
+    dispatch,
+    run_tool,
+)
 
 NOT_ALLOWED = "Error: tool is not allowed for this task."
 UNKNOWN_TOOL = "there is no tool called"
@@ -83,15 +90,15 @@ def spy_on_tool_body(
 
 def spy_on_dispatcher(
     monkeypatch: pytest.MonkeyPatch, calls: list[str]
-) -> Callable[..., str]:
-    """Wrap ``agent.run_tool`` so a test can see whether the agent reached it."""
-    real = run_tool
+) -> Callable[..., ToolResult]:
+    """Wrap ``agent.dispatch`` so a test can see whether the agent reached it."""
+    real = dispatch
 
-    def spy(name: str, tool_input: str, **kwargs: Any) -> str:
+    def spy(name: str, tool_input: str, **kwargs: Any) -> ToolResult:
         calls.append(name)
         return real(name, tool_input, **kwargs)
 
-    monkeypatch.setattr(agent_module, "run_tool", spy)
+    monkeypatch.setattr(agent_module, "dispatch", spy)
     return spy
 
 
@@ -117,7 +124,7 @@ def test_g2a_a_name_outside_the_fixed_allowlist_cannot_become_a_task_tool(
     """Behavioural face of G2a: a registered but unlisted tool stays unreachable.
 
     Without G2a the name survives into ``allowed_tools``, so ``_invoke_tool``
-    (G2b) lets it through to ``run_tool``, where G2c refuses it as *unknown*. With
+    (G2b) lets it through to ``dispatch``, where G2c refuses it as *unknown*. With
     G2a the name is gone and G2b itself answers "not allowed for this task" - a
     different string, so the two paths are told apart. ``_invoke_tool`` is called
     directly so that the run loop's stop (G2e) is not part of the result.
@@ -142,7 +149,7 @@ def test_g2b_disallowed_tool_never_reaches_the_dispatcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """G2d would also refuse, with the same string - so the string is not the
-    evidence. The evidence is that ``run_tool`` was never called at all."""
+    evidence. The evidence is that ``dispatch`` was never called at all."""
     dispatched: list[str] = []
     spy_on_dispatcher(monkeypatch, dispatched)
     agent = build(FakeOpenAI(replies=[]), allowed_tools={"calculate"})
