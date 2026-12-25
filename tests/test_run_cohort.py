@@ -34,7 +34,7 @@ import cohort_report
 import eval_bank
 import grounding_cohort
 import run_cohort as runner
-from capability_probe import LOCK_NAME
+from capability_probe import LOCK_NAME, take_lock
 from eval_bank import bank_sha256, load_bank
 from eval_records import RunRecorder, read_run
 from grounding_cohort import TASKS, Preflight, protocol_sha256
@@ -322,6 +322,26 @@ def test_a_lock_that_exists_refuses_the_run_and_is_left_alone(
     )
     assert setup.lock.exists()
     assert not records_root(setup.repo).exists()
+
+
+def test_ctrl_c_immediately_after_lock_creation_removes_the_new_lock(
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_take_lock = take_lock
+
+    def interrupt_after_creation(directory: Path) -> Path:
+        original_take_lock(directory)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", interrupt_after_creation)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert not setup.lock.exists()
 
 
 def test_the_lock_is_removed_when_a_step_fails_unexpectedly(

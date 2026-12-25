@@ -191,9 +191,17 @@ def run(
         directory = common_git_directory(repository)
     except RootRefusedError:
         raise Stop("refused: the repository could not be identified", EXIT_REFUSED) from None
-    lock = take_lock(directory)
+    lock_path = directory / LOCK_NAME
+    lock_was_present = lock_path.exists()
+    lock: Path | None = None
+    lock_attempt_refused = False
     removed = False
     try:
+        try:
+            lock = take_lock(directory)
+        except Stop:
+            lock_attempt_refused = True
+            raise
         code = _run_locked(
             repository=repository,
             bank_directory=bank_directory,
@@ -201,12 +209,18 @@ def run(
             wiring=wiring,
         )
     finally:
-        try:
-            lock.unlink()
-            removed = True
-        except OSError:
-            # Printed here, so it is seen even when an exception is on its way out.
-            print(f"failed: {LOCK_NAME} could not be removed; remove it by hand")
+        cleanup_path = lock
+        if cleanup_path is None and not lock_was_present and not lock_attempt_refused:
+            cleanup_path = lock_path
+        if cleanup_path is not None:
+            try:
+                cleanup_path.unlink()
+                removed = True
+            except FileNotFoundError:
+                removed = lock is None
+            except OSError:
+                # Printed here, so it is seen even when an exception is on its way out.
+                print(f"failed: {LOCK_NAME} could not be removed; remove it by hand")
     return code if removed else EXIT_FAILED
 
 
