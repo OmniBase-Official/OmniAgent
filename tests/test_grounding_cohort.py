@@ -2591,7 +2591,7 @@ def test_a_refusal_in_an_earlier_turn_does_not_stop_the_trial_or_the_cohort(
     assert len(fake.calls) == 4
     assert result.stopped_on is None
     record = result.records[0]
-    assert record["execution_status"] != "tool_fault"
+    assert record["execution_status"] == "completed"
     assert record["tool_status"] == ["error", "ok"]
     assert record["tool_ending"] == ["refused_missing", "ok"]
 
