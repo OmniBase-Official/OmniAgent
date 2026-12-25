@@ -22,7 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from run_dir import new_run_dir, write_manifest
+from run_dir import STAMP_FORMAT, new_run_dir, write_manifest
 
 # tzinfo because ruff DTZ001 refuses a naive datetime, and the generator passes
 # an aware one; the plan's snippet omitted it.
@@ -49,6 +49,38 @@ def test_a_third_run_in_the_same_second_keeps_counting(tmp_path: Path) -> None:
         new_run_dir(tmp_path, WHEN)
 
     assert new_run_dir(tmp_path, WHEN).name.endswith("-3")
+
+
+def test_stamp_format_names_runs_by_second() -> None:
+    assert STAMP_FORMAT == "%Y%m%dT%H%M%S"
+
+
+def test_a_manifest_names_all_missing_fields_in_required_order(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+
+    with pytest.raises(KeyError) as caught:
+        write_manifest(run, {})
+
+    assert "base_model, examples, strategy" in str(caught.value)
+
+
+def test_a_manifest_is_utf8_json_with_a_final_newline(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+
+    content = write_manifest(run, REQUIRED).read_bytes()
+    decoded = content.decode("utf-8")
+
+    assert decoded.endswith("\n")
+    assert json.loads(decoded)["run"] == run.name
+
+
+def test_new_run_dir_creates_missing_parent_directories(tmp_path: Path) -> None:
+    root = tmp_path / "missing" / "nested" / "runs"
+
+    run = new_run_dir(root, WHEN)
+
+    assert root.is_dir()
+    assert run.is_dir()
 
 
 def test_a_manifest_without_the_required_fields_is_refused(tmp_path: Path) -> None:
