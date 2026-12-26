@@ -60,7 +60,8 @@ def write_manifest(run: Path, fields: Mapping[str, object]) -> Path:
     # The run name travels inside the file, because this manifest is also
     # copied to a flat path for older readers and there it has nothing else to
     # say which run it came from.
-    payload = {"run": run.name, **dict(fields)}
+    payload = {**dict(fields), "run": run.name}
     path = run / "manifest.json"
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, indent=2) + "\n")
     return path
