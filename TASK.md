@@ -8,16 +8,15 @@ Keep the CLI-first 0.1.0 line healthy, and add a repeatable, local-only evaluati
 
 - The `omniagent` console command, tested from the wheel and the source distribution. Windows artifact tests use `--no-deps` in a target directory. Linux CI installs both artifacts in separate fresh virtual environments with dependencies, then runs `pip check` and `omniagent --help`.
 - A documentation clean-up: contributing, security, conduct and architecture documents, and a reorganised README.
-- A loader for the local evaluation bank (`scripts/eval_bank.py`) that compares a pinned SHA-256 before it parses the bank. The bank is not published.
+- Evaluation-run records with 90-day retention, commits `ac06b6d` and `3bd8d6b`.
+- The frozen evaluation-bank hash pin, commit `d340e57`.
+- Proposal A v2 slices 1–5, merged on 2026-12-26 through mirror PR #42 and organization PR #53 at commit `25483e1`.
+- Rule B (slice 6), merged through mirror PR #43 and organization PR #54 at commit `8313048`.
 - At the last check, on 2026-12-23, GitHub reported no open Dependabot or code-scanning alerts (RECORDED, not re-measured for this change).
 
 ## Next
 
-As checked on 2026-12-26, Proposal A v2 slices 1-5 are open in [mirror PR #42](https://github.com/mntoyg/OmniAgent/pull/42) and [organization PR #53](https://github.com/OmniBase-Official/OmniAgent/pull/53), both at head `a3bc2b9`. Their latest `pull_request` CI runs succeeded (#288 and #196). Neither PR is merged. Review and merge decisions remain owner work.
-
-Follow-up slices named by those PRs are Rule B, a protocol-hash marker with a new cohort ID, and a contract amendment. Each needs its own approved scope and acceptance criteria before implementation. Cohort run 3 is not authorized.
-
-The local run-directory and telemetry-hardening backlog has commits and local test evidence, but those changes are not part of the integration branch and have no hosted CI or independent review. Keep them local until after cohort run 3, or until a freeze when PM authorizes integration.
+As of integration `bef950c`, the protocol-hash marker with a new cohort ID and the contract amendment remain under review and are not merged. Each needs its own approved scope and acceptance criteria before implementation.
 
 ## Open edge cases
 
