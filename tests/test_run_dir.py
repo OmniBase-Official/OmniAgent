@@ -101,3 +101,14 @@ def test_manifest_cannot_be_overwritten_by_a_second_call(tmp_path: Path) -> None
         write_manifest(run, {**REQUIRED, "final_loss": 0.0})
 
     assert json.loads(path.read_text("utf-8"))["run"] == run.name
+
+
+def test_unencodable_manifest_fields_leave_no_file_and_allow_a_retry(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+    path = run / "manifest.json"
+
+    with pytest.raises(TypeError):
+        write_manifest(run, {**REQUIRED, "bad": object()})
+
+    assert not path.exists()
+    assert json.loads(write_manifest(run, REQUIRED).read_text("utf-8"))["run"] == run.name
