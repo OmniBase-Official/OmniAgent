@@ -76,6 +76,29 @@ def test_existing_stamp_and_second_suffix_advance_to_third_suffix(tmp_path: Path
     assert run == tmp_path / f"{stamp}-3"
 
 
+def test_a_file_as_run_root_is_refused_without_retrying_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "not-a-directory"
+    root.write_text("file", encoding="utf-8")
+    original_mkdir = Path.mkdir
+    calls = 0
+
+    def counted_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        if calls > 3:
+            raise RuntimeError("directory creation loop exceeded")
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", counted_mkdir)
+
+    with pytest.raises(FileExistsError):
+        new_run_dir(root, WHEN)
+
+
 def test_a_third_run_in_the_same_second_keeps_counting(tmp_path: Path) -> None:
     for _ in range(2):
         new_run_dir(tmp_path, WHEN)
