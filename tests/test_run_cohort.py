@@ -145,6 +145,11 @@ def test_the_frozen_model_is_ruling_223_and_the_demo_profile() -> None:
     assert runner.RUNTIME_VERSION == "0.40.25"
 
 
+def test_the_cohort_id_names_run_3() -> None:
+    """Ruling 263: run 3 must not share a cohort id (and so a cohort hmac) with runs 1 and 2."""
+    assert runner.COHORT_ID == "pilot-react-run3"
+
+
 def test_the_preflight_limits_are_the_harness_defaults_and_the_reporters() -> None:
     preflight = runner.frozen_preflight(*REVISION)
 

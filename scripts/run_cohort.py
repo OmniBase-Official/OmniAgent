@@ -79,8 +79,10 @@ from agent import AgentConfig, build_openai_client
 MODEL_TAG = "omniagent-v2"
 MODEL_DIGEST = "sha256:05ba6fe701c5cb9d8e903c4514b75b70e655ff4936368b1fc2cfeb9356156cbf"
 RUNTIME_VERSION = "0.40.25"
-#: The cohort id every record carries. A plain constant: one cohort, run once.
-COHORT_ID = "pilot-react-baseline"
+#: The cohort id every record carries. A plain constant: one cohort, run once. It names run 3
+#: (ruling 263), so run 3 shares no cohort id, and so no cohort hmac, with runs 1 and 2, which
+#: ran as "pilot-react-baseline" under the old stop rule.
+COHORT_ID = "pilot-react-run3"
 
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_FAILED, EXIT_INCOMPLETE, EXIT_CANCELLED = 0, 1, 2, 3, 4, 130
 
