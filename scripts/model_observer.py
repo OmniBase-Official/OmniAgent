@@ -20,7 +20,9 @@ built, before any I/O), an HTTP status other than 200 (a redirect included: it i
 timeout, a connection failure, a reply too large or not a JSON object, a tag that is missing or
 named by more than one entry, a digest that is not a sha256, and a version that is not a short
 plain string. There is no retry. Every error text is one of the fixed reasons below and never holds
-anything the server sent. Nothing here prints or logs.
+anything the server sent. The deadline is checked before each request and between raw chunks; a
+single blocking read may overrun it by up to the time remaining when the request started. Nothing
+here prints or logs.
 """
 
 from __future__ import annotations
@@ -66,13 +68,13 @@ class ModelUnobservableError(RuntimeError):
 
 
 def _bounded_body(response: httpx.Response, deadline: float) -> bytes:
-    """The body of a 200 reply, read no further than one byte past ``MAX_BODY_BYTES``."""
+    """Read a 200 reply in raw chunks, checking its deadline and size between chunks."""
     if response.status_code != httpx.codes.OK:
         raise ModelUnobservableError(NOT_OK)
     if monotonic() >= deadline:
         raise ModelUnobservableError(REQUEST_FAILED)
     body = bytearray()
-    for chunk in response.iter_bytes():
+    for chunk in response.iter_raw():
         if monotonic() >= deadline:
             raise ModelUnobservableError(REQUEST_FAILED)
         body += chunk
@@ -84,12 +86,21 @@ def _bounded_body(response: httpx.Response, deadline: float) -> bytes:
 
 
 def _read_json(client: httpx.Client, url: str, deadline: float) -> dict[str, Any]:
-    """GET ``url`` and return its JSON object, reading at most ``MAX_BODY_BYTES`` of it."""
+    """GET ``url`` and read within the shared deadline and body-size limit.
+
+    The deadline is checked before each request and between raw chunks; a single blocking read may
+    overrun it by up to the time remaining when the request started.
+    """
     try:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ModelUnobservableError(REQUEST_FAILED)
-        with client.stream("GET", url, timeout=remaining) as response:
+        with client.stream(
+            "GET", url, headers={"Accept-Encoding": "identity"}, timeout=remaining
+        ) as response:
+            content_encoding = response.headers.get("content-encoding")
+            if content_encoding is not None and content_encoding.strip().lower() != "identity":
+                raise ModelUnobservableError(REQUEST_FAILED)
             body = _bounded_body(response, deadline)
     except (httpx.HTTPError, EndpointPolicyError, OSError):
         raise ModelUnobservableError(REQUEST_FAILED) from None
