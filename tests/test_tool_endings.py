@@ -290,7 +290,9 @@ def test_a_name_too_long_for_the_filesystem_is_a_refusal_not_a_fault(
 ) -> None:
     """Hosted CI, Linux, 2026-12-25: ENAMETOOLONG escaped the sandbox, so a model-written path
     crashed ``search_text`` and was a fault for the other tools. Injected here as the OS gives it
-    on POSIX; Windows reports the same name as absent, and gets the same refusal text."""
+    on POSIX, where every tool then refuses the name as missing. Windows reads the same name as
+    absent instead, and each tool gives its own missing-path answer: see the Windows test below.
+    """
     del root
     real = Path.is_file
 
@@ -303,6 +305,34 @@ def test_a_name_too_long_for_the_filesystem_is_a_refusal_not_a_fault(
     result = dispatch(tool, given)
     assert result.text == "Error: no such file: " + "x" * 300
     assert result.ending is ToolEnding.REFUSED_MISSING
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows reads an over-long name as absent; POSIX is injected above"
+)
+def test_a_real_over_long_name_on_windows_gets_each_tools_missing_path_answer(root: Path) -> None:
+    """No fake: a real 300-character name, as the owner's machine (where cohorts run) sees it.
+
+    Pins the platform difference SAE 02 measured (finding 2 on the CI fix): every answer is a
+    refusal or a plain "No match", never a fault, but they are not POSIX's single refusal.
+    """
+    del root
+    name = "x" * 300
+    expected = [
+        ("read_file", name, "Error: no such file: " + name, ToolEnding.REFUSED_MISSING),
+        ("file_info", name, "Error: no such file: " + name, ToolEnding.REFUSED_MISSING),
+        ("list_directory", name, "Error: not a directory: " + name, ToolEnding.REFUSED_DIRECTORY),
+        (
+            "search_text",
+            json.dumps({"query": "a", "path": name}),
+            f"No match for 'a' in {name} (0 files searched).",
+            ToolEnding.OK,
+        ),
+    ]
+    for tool, given, text, ending in expected:
+        result = dispatch(tool, given)
+        assert result.text.startswith(text), tool
+        assert result.ending is ending, tool
 
 
 @pytest.mark.parametrize(

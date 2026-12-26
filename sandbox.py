@@ -235,9 +235,12 @@ class Workspace:
         try:
             is_file = resolved.is_file()
         except OSError as exc:
-            # A name longer than the filesystem allows cannot exist. POSIX reports it as
-            # ENAMETOOLONG, which pathlib raises; Windows' invalid-name error pathlib already
-            # reads as absent. Both end as the same refusal, with the text a missing file gets.
+            # A name longer than the filesystem allows cannot exist. On POSIX, pathlib raises
+            # ENAMETOOLONG here, and it becomes the refusal a missing file gets. On Windows the
+            # OS error is WinError 123, which pathlib reads as absent, so this branch never runs
+            # and each tool gives its own answer for a missing path: read_file and file_info
+            # "no such file", list_directory "not a directory", search_text "No match". Either
+            # way it is a refusal or a plain answer, never a fault.
             if exc.errno == errno.ENAMETOOLONG:
                 raise SandboxError(
                     f"no such file: {self.display(resolved)}",
