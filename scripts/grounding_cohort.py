@@ -598,6 +598,11 @@ def _resolve_oracle(task: Task, root: Path) -> None:
 #: future decision and would be a second value here.
 ARM = "react-baseline"
 
+#: Which stop rule a run is held to, fed into :func:`protocol_sha256`. Runs 1 and 2 stopped the
+#: cohort on every ``Error:`` observation; from run 3 only a tool fault stops it, and a refusal of
+#: the model's own input does not (ruling 263). Change this value whenever the stop rule changes.
+STOP_RULE_VERSION = "stop-on-tool-fault-v2"
+
 #: The only endpoint classification a trial may record. The URL itself is never
 #: passed to this module, so no record can carry one.
 LOOPBACK = "loopback"
@@ -1066,6 +1071,11 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
     answers are deliberately out: they are a pure function of the fixture, so
     :func:`fixture_sha256` is already their freeze record, and keeping the two
     digests independent is what lets a mismatch say which half drifted.
+
+    The stop rule is covered too, through :data:`STOP_RULE_VERSION`, fed in last.
+    Runs 1 and 2 stopped on every ``Error:`` observation and run 3 stops only on
+    a fault (ruling 263), so the same tasks and limits under the two rules must
+    not share a digest.
     """
     digest = hashlib.sha256()
     digest.update(f"{ARM}\0{CATEGORY}\0".encode())
@@ -1113,6 +1123,10 @@ def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
     ):
         digest.update(repr(limit).encode("utf-8"))
         digest.update(b"\0")
+    # Last, so every part above keeps its place in the order.
+    digest.update(b"\7")
+    digest.update(STOP_RULE_VERSION.encode("utf-8"))
+    digest.update(b"\0")
     return digest.hexdigest()
 
 

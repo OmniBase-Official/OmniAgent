@@ -1106,6 +1106,25 @@ def test_the_protocol_hash_moves_when_an_allowlist_or_a_limit_moves() -> None:
     )
 
 
+#: The digest of the two frozen tasks at ``bef950c``, before the stop-rule marker. Runs 1 and 2
+#: stopped on every ``Error:`` observation; run 3 stops only on a fault (ruling 263).
+_PRE_STOP_RULE_PROTOCOL_SHA256 = "85e84fb4999dd866a045740ffd12de5abf2b44ea26b415826a80a4a3835066b8"
+
+
+def test_the_protocol_hash_differs_from_the_one_before_the_stop_rule_marker() -> None:
+    """A run under the fault-only stop rule cannot carry the digest of a run under the old one."""
+    assert protocol_sha256(TASKS, _preflight()) != _PRE_STOP_RULE_PROTOCOL_SHA256
+
+
+def test_the_protocol_hash_moves_when_only_the_stop_rule_version_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = protocol_sha256(TASKS, _preflight())
+    monkeypatch.setattr(cohort_module, "STOP_RULE_VERSION", cohort_module.STOP_RULE_VERSION + "x")
+
+    assert protocol_sha256(TASKS, _preflight()) != before
+
+
 def test_the_protocol_hash_does_not_carry_the_accepted_answers() -> None:
     """The fixture hash freezes the answers; the protocol hash freezes the asking.
 
@@ -2326,8 +2345,10 @@ def test_a_swap_during_a_trial_that_hit_a_tool_error_keeps_its_record_out() -> N
 # --------------------------------------------------------------------------- #
 
 _ALPHA = "grounding-cohort/ledger-alpha.txt"
-#: The digest of the two frozen tasks before any of the multi-turn fields existed.
-_BASE_PROTOCOL_SHA256 = "85e84fb4999dd866a045740ffd12de5abf2b44ea26b415826a80a4a3835066b8"
+#: The digest of the two frozen tasks, which use none of the multi-turn fields, so an unused
+#: optional field must leave it unchanged. Re-pinned when the stop-rule marker entered the digest
+#: (ruling 263); it was ``85e84fb4...66b8`` before (see ``_PRE_STOP_RULE_PROTOCOL_SHA256``).
+_BASE_PROTOCOL_SHA256 = "657710494f68ad9575bc26166d65ea864625d97cb0b025246162a212c1bfd3fb"
 
 
 def _alpha_row(index: int) -> dict[str, str]:
