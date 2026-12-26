@@ -36,6 +36,7 @@ from grounding_cohort import (
     TASKS,
     TrialRecordSchemaError,
     _unknown_name_word,
+    _validated_endings,
     _validated_observation,
     accepted_answer,
 )
@@ -226,6 +227,19 @@ def test_a_b_word_next_to_a_registered_name_is_an_invalid_record(word: str) -> N
         _validated_observation(observed, TASKS[0])
 
 
+def test_a_b_word_swapped_in_at_a_registered_name_is_an_invalid_record() -> None:
+    """The cross-check's own direction: a rule B word only ever sits at ``unknown``.
+
+    Reached only past ``_validated_observation``, which builds ``unknown_words`` for unknown
+    names alone, so it is driven here directly.
+    """
+    observed = _observed(
+        tools=("read_file",), tool_status=("error",), tool_ending=("policy_unknown_tool",)
+    )
+    with pytest.raises(TrialRecordSchemaError):
+        _validated_endings(observed, ["read_file"], {0: OTHER})
+
+
 @pytest.mark.parametrize(
     ("ending", "status"),
     [
@@ -240,6 +254,58 @@ def test_unknown_next_to_an_ending_that_is_not_a_b_word_is_an_invalid_record(
 ) -> None:
     with pytest.raises(TrialRecordSchemaError):
         _validated_observation(_unknown("run_shell", ending, status), TASKS[0])  # type: ignore[arg-type]
+
+
+def test_unknown_next_to_none_is_an_undispatched_action_not_an_invalid_record() -> None:
+    """An action with no observation was never called, so it gets no word (rule B s1, s4).
+
+    SAE 02's second read of slice 6, finding 1: the forced final reply can name an
+    unregistered tool, and that step is recorded with ending ``none``.
+    """
+    observed = _unknown("summarize", "none", "none")
+    assert _validated_observation(observed, TASKS[0]) == (["unknown"], ["none"], ["none"])  # type: ignore[arg-type]
+
+
+def test_an_unregistered_name_in_the_forced_final_reply_does_not_stop_the_cohort(
+    tmp_path: Path,
+) -> None:
+    """SAE 02's second read of slice 6, finding 1, reproduced at the cohort level.
+
+    The budget is one step; the reply the agent forces after it names an unregistered tool
+    instead of giving a final answer. The trial is written through the v2 schema and the
+    cohort goes on.
+    """
+    repo = make_repo(tmp_path)
+    recorder = RunRecorder(
+        records_root(repo), observer_kind="fake", repository=repo, clock=Clock(), entropy=Entropy()
+    )
+    task = TASKS[0]
+    replies = [_read_step(task), "Thought: t\nAction: summarize\nAction Input: x"]
+    fake = FakeOpenAI(replies=replies)
+    result = cohort_module.run_cohort(
+        preflight=_preflight(max_steps=1),
+        client=fake.as_client(),
+        cohort_id="c1",
+        tasks=(task,),
+        repeats=1,
+        observe_revision=_fixed_revision(),
+        observe_model=_fixed_model(),
+        recorder=recorder,
+    )
+
+    assert "You have used all 1 available steps" in fake.calls[-1]["messages"][-1]["content"]
+    assert result.stopped_on is None
+    run = recorder.run_directory
+    assert run is not None
+    lines = [
+        json.loads(line)
+        for line in (run / "trials.jsonl").read_text(encoding="ascii").splitlines()
+    ]
+    accepted = [line for line in lines if line["record_type"] == "evaluation_trial"]
+    assert len(accepted) == 1
+    assert accepted[0]["tools"] == ["read_file", "unknown"]
+    assert accepted[0]["tool_ending"][-1] == "none"
+    assert accepted[0]["execution_status"] == "policy_violation"
 
 
 @pytest.mark.parametrize("raw", [None, 1, b"run_shell", 1.5])

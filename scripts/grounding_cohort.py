@@ -948,8 +948,11 @@ def _validated_endings(
     The dispatcher's ``policy_unknown_tool`` at an unknown name becomes that name's rule B word
     (``unknown_words``). Then: every word is a record word; ``ok`` exactly when the status is
     ``ok``, ``none`` exactly when it is ``none``, every other word exactly when it is
-    ``error``; and ``unknown`` exactly when the word is one of rule B's three (SAE 02, 2c). An
-    ``Observed`` built without endings (None) is read fail closed from its statuses.
+    ``error``; a rule B word only at ``unknown`` (SAE 02, 2c); and ``unknown`` only next to a
+    rule B word or ``none``. ``none`` is an action that was never dispatched, such as an
+    unregistered name in the forced final reply: no call, so no word (rule B sections 1 and 4;
+    SAE 02's second read of slice 6, finding 1). An ``Observed`` built without endings (None)
+    is read fail closed from its statuses.
     """
     given = observed.tool_ending
     if given is None:
@@ -978,7 +981,9 @@ def _validated_endings(
         if status != expected:
             _invalid_trial_record()
     for tool, word in zip(safe_tools, endings, strict=True):
-        if (tool == "unknown") != (word in _UNKNOWN_NAME_WORDS):
+        if word in _UNKNOWN_NAME_WORDS and tool != "unknown":
+            _invalid_trial_record()
+        if tool == "unknown" and word not in _UNKNOWN_NAME_WORDS and word != ToolEnding.NONE:
             _invalid_trial_record()
     return endings
 
