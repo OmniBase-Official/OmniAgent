@@ -2022,3 +2022,26 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
 - A fresh AIE session writes reporter v2 (brief `docs/pm/aie-reporter-v2-2026-12-25-prompt.md`) on the base PM 08 names; SAE reads it; the owner freezes its hash and the run 3 snapshot.
 - The SE reviewer's report on the five Codex branches; PM 08 re-runs it. Codex work merges only after run 3 or before a freeze.
 - Run 3 on the owner's word.
+
+**Proposal A slices 1-6 merged (2026-12-25 to 2026-12-26, PM 08 chat).** Each merge followed the PM re-run, an SAE second read, green hosted CI on both PRs, and the owner's word; the integration branch moved fast-forward only. PM 09 re-read the six PRs on 2026-12-26 (MEASURED): all merged into `integration/canonical-20261122`, every PR check a success; the organization's post-merge push run on `bef950c` (`51894470556`) had its Linux job green and its Windows job still running at 04:14 UTC.
+- Ignore rules (`.ignore`, `.cursorignore`, AGENTS section 11): `7c15bf2`, PRs mntoyg #41 and organization #52, merged 2026-12-25.
+- Slices 1-5 with the CI fixes: `25483e1`, PRs mntoyg #42 and organization #53, merged 2026-12-26. Hosted CI found two Linux-only failures that no local run showed (a name too long for the filesystem, ENAMETOOLONG; pytest 9.2.0 on CI against 9.1.1 locally); SE 08 fixed both in `a3bc2b9`, `b33381a` and `25483e1`.
+- Slice 6, rule B v1.1 (pinned by ruling 266) and SAE 02's fix: `bef950c`, PRs mntoyg #43 and organization #54, merged 2026-12-26.
+- **SAE 02 second reads** (`.scratch/sae-review/`):
+  - slices 1-5 (`REPORT-proposal-a-slices-1-5.md`, sha256 `68321b6f6682c1e4b48d950e78cb8a95b28ca834b365ee3b1345bc613e0bc731`): **APPROVE**, two Low. Low 1 (a rewritten test admitted any status except `tool_fault`) was fixed in `23721dd`. Low 2 is still open: a `calculate` result over 4,300 digits ends as a fault; it is pinned by a test and the owner has not ruled on it.
+  - CI fixes (`REPORT-proposal-a-ci-fix.md`, sha256 `0515ee3f0d000092ab575e55771943a71abf8a37fd5a5cc20e164763ddba8e7a`): **APPROVE**, two Low, both fixed (`b33381a` tests that an `OSError` other than ENAMETOOLONG still raises; `25483e1` words the comment per platform).
+  - slice 6 (`REPORT-proposal-a-slice6.md`, sha256 `016403218597da215772fb86f78851f333543cc421dcfeb077994ae88d14520c`): **CHANGES REQUESTED** on `8313048` for one Medium (an unregistered name in the forced final reply stopped the cohort as `invalid_trial_record`). SE 09 fixed it in `bef950c`, and SAE 02's re-read of `bef950c` gives **APPROVE**.
+- Hook note (Low, process): on PM 08's push of `bef950c` to origin's integration branch, the owner's hook timed out its pytest at 900 s, printed that the review was skipped, and let the push through. That one push ran no local gates. The commit had passed the PM re-run, the branch-push hook and hosted CI, and organization's push ran the gates (3481 passed). The hook is the owner's and was not changed.
+- Open owner question from SAE 02: one more sentence in rule B section 4 for the `none` case (would be v1.2; no change to the rule).
+
+**PM 09 takes over (2026-12-26, PM 09 chat).**
+- PM 09 re-checked the hand-off state (MEASURED): integration `bef950c48c5d8f0005fe64043e0b708bdb69d0be` on both remotes, with the main checkout there; register `337aa1c` on both remotes; no eval lock; the control branch `aie/slice4-bank` is local only; the sealed scan's control still hits (`token_hits=367`, `private_paths=0`).
+- The chair sessions named at hand-off (SE 09, SAE 02, AIE 06, SE 08, PM 08) could no longer be reached or listed. PM 09 started SE 10 for slices 7-8 (ruling 263: a stop-rule version marker in `protocol_sha256` and `COHORT_ID = "pilot-react-run3"`; ruling 259: the contract amendment, word for word from proposal v2 section 2). Its brief is `docs/pm/se09-slices-7-8-2026-12-26-prompt.md`. SE 10 asks the owner before it codes, and it commits locally only.
+- Brief note: `tests/test_grounding_cohort.py:2330` pins today's protocol digest (`85e84fb4…`). The marker changes that digest on purpose, so SE changes only the pinned value, with a test that the new digest differs from the old one.
+
+**State (MEASURED 2026-12-26).** Integration and the main checkout are at `bef950c`. No eval lock. Slices 7-8 are not started.
+**Next:**
+- SE 10 codes slices 7-8; PM 09 re-runs the gates and mutations; SAE second read; hosted CI; push, PR and merge on the owner's word.
+- A fresh AIE session writes reporter v2 (brief `docs/pm/aie-reporter-v2-2026-12-25-prompt.md`, base updated to the tip after slices 7-8); SAE reads it; the owner freezes its hash and the run 3 snapshot.
+- The Codex fix brief and backlog are waiting for the owner to paste them into Codex; Codex work merges only after run 3 or before a freeze.
+- Run 3 on the owner's word.
