@@ -305,6 +305,32 @@ def test_a_name_too_long_for_the_filesystem_is_a_refusal_not_a_fault(
     assert result.ending is ToolEnding.REFUSED_MISSING
 
 
+@pytest.mark.parametrize(
+    ("tool", "given", "text"),
+    [
+        ("read_file", "a.txt", "Error: could not read 'a.txt': Permission denied"),
+        ("file_info", "a.txt", "Error: could not inspect 'a.txt': Permission denied"),
+        ("search_text", '{"query": "a", "path": "a.txt"}', "Error: tool 'search_text' raised"),
+    ],
+)
+def test_an_os_error_other_than_a_too_long_name_is_a_fault_not_a_refusal(
+    root: Path, monkeypatch: pytest.MonkeyPatch, tool: str, given: str, text: str
+) -> None:
+    """SAE 02, finding 1 on the CI fix: a permission error on a verified fixture is a fault."""
+    target = (root / "a.txt").resolve()
+    real = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path == target:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    result = dispatch(tool, given)
+    assert result.text.startswith(text)
+    assert result.ending is ToolEnding.FAULT
+
+
 def test_a_hard_linked_file_is_a_fault(root: Path) -> None:
     try:
         os.link(root / "a.txt", root / "linked.txt")

@@ -496,6 +496,32 @@ def test_the_kind_is_keyword_only_and_leaves_the_text_and_args_alone() -> None:
     assert positional.args == ("x", SandboxErrorKind.REFUSED_PATH)
 
 
+def test_an_os_error_other_than_a_too_long_name_still_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only ENAMETOOLONG is turned into a refusal (SAE 02, finding 1 on the CI fix).
+
+    Any other OS error from the existence probe, here a permission error a staging defect
+    could cause, must leave ``resolve`` as it is, so a real fault never passes as a refusal.
+    The fake raises only for the one path under test; every other ``is_file`` call is real.
+    """
+    ws = _ws(tmp_path)
+    target = (_root(tmp_path) / "a.txt").resolve()
+    real = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path == target:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    # OSError(EACCES, ...) is a PermissionError: the very error, not a SandboxError (ValueError).
+    with pytest.raises(PermissionError) as caught:
+        ws.resolve("a.txt")
+    assert caught.value.errno == errno.EACCES
+    assert not isinstance(caught.value, SandboxError)
+
+
 @pytest.mark.parametrize("call", [_call_116, _call_122], ids=["open", "fstat"])
 def test_a_faked_os_call_reaches_the_sandbox_and_nothing_else(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: Call
