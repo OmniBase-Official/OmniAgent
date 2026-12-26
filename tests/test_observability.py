@@ -39,6 +39,7 @@ def _hostile_schema_cases() -> list[tuple[str, str, str, bool]]:
     samples: dict[str, tuple[tuple[str, bool], ...]] = {
         "status": (("unregistered", False), ("zero-width", False), ("long", False)),
         "duration_ms": (
+            ("bool", False),
             ("negative", False),
             ("nan", False),
             ("infinity", False),
@@ -66,6 +67,7 @@ def _hostile_value(field_name: str, sample_name: str) -> object:
         ("status", "zero-width"): "created\u200b",
         ("status", "long"): "x" * 100_000,
         ("duration_ms", "negative"): -1,
+        ("duration_ms", "bool"): True,
         ("duration_ms", "nan"): float("nan"),
         ("duration_ms", "infinity"): float("inf"),
         ("duration_ms", "negative-zero"): -0.0,
