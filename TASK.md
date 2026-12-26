@@ -13,7 +13,11 @@ Keep the CLI-first 0.1.0 line healthy, and add a repeatable, local-only evaluati
 
 ## Next
 
-Two changes are written and in review, not merged: records of evaluation runs with a 90-day retention script, and a change that makes a run accept only the frozen bank hash. After review they go in through pull requests to `integration/canonical-20261122`.
+As checked on 2026-12-26, Proposal A v2 slices 1-5 are open in [mirror PR #42](https://github.com/mntoyg/OmniAgent/pull/42) and [organization PR #53](https://github.com/OmniBase-Official/OmniAgent/pull/53), both at head `a3bc2b9`. Their latest `pull_request` CI runs succeeded (#288 and #196). Neither PR is merged. Review and merge decisions remain owner work.
+
+Follow-up slices named by those PRs are Rule B, a protocol-hash marker with a new cohort ID, and a contract amendment. Each needs its own approved scope and acceptance criteria before implementation. Cohort run 3 is not authorized.
+
+The local run-directory and telemetry-hardening backlog has commits and local test evidence, but those changes are not part of the integration branch and have no hosted CI or independent review. Keep them local until after cohort run 3, or until a freeze when PM authorizes integration.
 
 ## Open edge cases
 
