@@ -44,11 +44,13 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, Protocol
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -193,12 +195,13 @@ def run(
         raise Stop("refused: the repository could not be identified", EXIT_REFUSED) from None
     lock_path = directory / LOCK_NAME
     lock_was_present = lock_path.exists()
+    lock_token = f"{uuid4().hex}:{os.getpid()}"
     lock: Path | None = None
     lock_attempt_refused = False
     removed = False
     try:
         try:
-            lock = take_lock(directory)
+            lock = take_lock(directory, token=lock_token)
         except Stop:
             lock_attempt_refused = True
             raise
@@ -211,13 +214,20 @@ def run(
     finally:
         cleanup_path = lock
         if cleanup_path is None and not lock_was_present and not lock_attempt_refused:
-            cleanup_path = lock_path
+            try:
+                if lock_path.read_bytes() == lock_token.encode("ascii"):
+                    cleanup_path = lock_path
+            except OSError:
+                pass
         if cleanup_path is not None:
             try:
                 cleanup_path.unlink()
                 removed = True
             except FileNotFoundError:
-                removed = lock is None
+                if lock is None:
+                    removed = True
+                else:
+                    print(f"failed: {LOCK_NAME} was already gone")
             except OSError:
                 # Printed here, so it is seen even when an exception is on its way out.
                 print(f"failed: {LOCK_NAME} could not be removed; remove it by hand")
