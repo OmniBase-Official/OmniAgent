@@ -19,7 +19,7 @@ import logging
 import os
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,20 @@ def completion(
 
 
 Reply = dict[str, Any] | BaseException | Callable[[httpx.Request], httpx.Response]
+
+
+class CountingStream(httpx.SyncByteStream):
+    def __init__(self, chunks: tuple[bytes, ...]) -> None:
+        self.chunks = chunks
+        self.bytes_yielded = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self.chunks:
+            self.bytes_yielded += len(chunk)
+            yield chunk
+
+    def close(self) -> None:
+        self.chunks = ()
 
 
 @dataclass
@@ -755,6 +769,42 @@ def test_a_proxy_from_the_environment_is_ignored_and_the_agents_safe_client_is_u
 def test_the_probe_builds_its_client_with_the_agents_own_function() -> None:
     default = inspect.signature(probe.main).parameters["http_client_factory"].default
     assert default is agent.build_local_http_client
+
+
+def test_an_oversized_reply_stops_reading_at_one_byte_over_the_limit(
+    probe_run: Callable[..., Outcome],
+) -> None:
+    stream = CountingStream((b"x" * (probe.MAX_BODY_BYTES + 1), b"tail"))
+    server = FakeServer(
+        version=lambda request: httpx.Response(200, request=request, stream=stream)
+    )
+
+    run = probe_run(server)
+
+    assert run.code == probe.EXIT_FAILED
+    assert text(run).splitlines()[-1] == "failed: the server's reply was not understood"
+    assert stream.bytes_yielded == probe.MAX_BODY_BYTES + 1
+    assert server.paths() == ["/api/version"]
+    assert not lock_of(run).exists()
+
+
+def test_a_reply_exactly_at_the_body_limit_is_accepted(
+    probe_run: Callable[..., Outcome],
+) -> None:
+    prefix = b'{"version":"0.40.25","padding":"'
+    suffix = b'"}'
+    body = prefix + b"x" * (probe.MAX_BODY_BYTES - len(prefix) - len(suffix)) + suffix
+    stream = CountingStream((body,))
+    server = FakeServer(
+        version=lambda request: httpx.Response(200, request=request, stream=stream)
+    )
+
+    run = probe_run(server)
+
+    assert len(body) == probe.MAX_BODY_BYTES
+    assert run.code == probe.EXIT_OK
+    assert stream.bytes_yielded == probe.MAX_BODY_BYTES
+    assert server.paths() == ["/api/version", "/api/tags", COMPLETION_PATH]
 
 
 # --------------------------------------------------------------------------- #
