@@ -27,3 +27,9 @@ Times are UTC; on 2026-12-26 they are approximate (about 15 minutes) except the 
 2026-12-27 09:15 | owner | ruling 268 | DONE | no stricter checks in reporter v2 | verified: - | SAE 05
 2026-12-27 09:50 | SAE 05 | second read reporter v2 | DONE | APPROVE, 1 Low (M7d test lacks a fault trial) | verified: PM reproduced M10 -> 164 passed (survives) | fix and rebase
 2026-12-27 10:00 | AIE 07 | fix and rebase | PARTIAL | rebased tip 7d348b8, gates running | verified: pending | PM re-run, push on owner's word
+2026-12-27 10:30 | AIE 07 | SAE fix and rebase | DONE | 7d348b8 on 7341501 | verified: PM gates -> 3508 passed, 0 connects; M10 red | push on owner's word
+2026-12-27 10:55 | PM 09 | merge reporter v2 | DONE | PRs mntoyg #55, org #66; integration 7341501..7d348b8 | verified: 5/5 checks each; ls-remote -> 7d348b8 both; ff_guard -> exit 0; check mode -> 86ddae09 | freeze draft
+2026-12-27 11:20 | AIE 07 | run 3 freeze draft | DONE | snapshot-3 at 7d348b8; draft record and JSON | verified: PM parsed the JSON with freeze_from_mapping -> accepted | live model read
+2026-12-27 11:30 | PM 09 | live model read x2 | DONE | under the eval lock, removed each time | verified: digest_matches=yes; observed runtime 0.40.26 vs frozen 0.40.25 | owner ruling
+2026-12-27 11:35 | owner | ruling 269 | DONE | accept Ollama 0.40.26 | verified: - | SE 11
+2026-12-27 12:00 | PM 09 | re-run runtime pin | DONE | 62481f2 | verified: gates -> 3508 passed, 0 connects; mutation red; sealed scan -> 0 | push, PR, merge
