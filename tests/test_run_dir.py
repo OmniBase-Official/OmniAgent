@@ -22,6 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+import run_dir
 from run_dir import STAMP_FORMAT, new_run_dir, write_manifest
 
 # tzinfo because ruff DTZ001 refuses a naive datetime, and the generator passes
@@ -111,23 +112,30 @@ def test_stamp_format_names_runs_by_second() -> None:
     assert STAMP_FORMAT == "%Y%m%dT%H%M%S"
 
 
-def test_a_manifest_names_all_missing_fields_in_required_order(tmp_path: Path) -> None:
+def test_a_manifest_names_all_missing_fields_in_required_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_dir, "REQUIRED_FIELDS", ("strategy", "base_model", "examples"))
     run = new_run_dir(tmp_path, WHEN)
 
     with pytest.raises(KeyError) as caught:
         write_manifest(run, {})
 
-    assert "base_model, examples, strategy" in str(caught.value)
+    assert "strategy, base_model, examples" in str(caught.value)
 
 
-def test_a_manifest_is_utf8_json_with_a_final_newline(tmp_path: Path) -> None:
+def test_a_manifest_is_ascii_json_with_a_final_newline(tmp_path: Path) -> None:
     run = new_run_dir(tmp_path, WHEN)
+    fields = {**REQUIRED, "base_model": "Qwen-é"}
 
-    content = write_manifest(run, REQUIRED).read_bytes()
+    content = write_manifest(run, fields).read_bytes()
+    assert content.isascii()
     decoded = content.decode("utf-8")
 
     assert decoded.endswith("\n")
-    assert json.loads(decoded)["run"] == run.name
+    written = json.loads(decoded)
+    assert written["run"] == run.name
+    assert written["base_model"] == "Qwen-é"
 
 
 def test_new_run_dir_creates_missing_parent_directories(tmp_path: Path) -> None:
