@@ -178,3 +178,33 @@ def test_the_manifest_records_which_run_it_belongs_to(tmp_path: Path) -> None:
     written = json.loads(write_manifest(run, REQUIRED).read_text("utf-8"))
 
     assert written["run"] == "20261006T073000"
+
+
+def test_manifest_run_name_cannot_be_overridden_by_fields(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+
+    manifest = write_manifest(run, {**REQUIRED, "run": "caller-value"})
+    written = json.loads(manifest.read_text("utf-8"))
+
+    assert written["run"] == run.name
+
+
+def test_manifest_cannot_be_overwritten_by_a_second_call(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+    path = write_manifest(run, REQUIRED)
+
+    with pytest.raises(FileExistsError):
+        write_manifest(run, {**REQUIRED, "final_loss": 0.0})
+
+    assert json.loads(path.read_text("utf-8"))["run"] == run.name
+
+
+def test_unencodable_manifest_fields_leave_no_file_and_allow_a_retry(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+    path = run / "manifest.json"
+
+    with pytest.raises(TypeError):
+        write_manifest(run, {**REQUIRED, "bad": object()})
+
+    assert not path.exists()
+    assert json.loads(write_manifest(run, REQUIRED).read_text("utf-8"))["run"] == run.name
