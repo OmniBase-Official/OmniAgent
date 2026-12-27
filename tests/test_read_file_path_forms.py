@@ -102,3 +102,21 @@ def test_hidden_list_directory_is_not_named_for_wrong_paths(
 
     assert result.ending == ToolEnding.REFUSED_MISSING
     assert "list_directory" not in result.text
+
+
+def test_directory_refusal_hides_list_directory_when_not_allowed(
+    workspace: Workspace,
+) -> None:
+    tool_input = json.dumps({"path": "sub"})
+    visible = dispatch("read_file", tool_input)
+    hidden = dispatch(
+        "read_file",
+        tool_input,
+        allowed_tools=frozenset({"read_file"}),
+    )
+
+    assert visible.ending == ToolEnding.REFUSED_DIRECTORY
+    assert visible.text.endswith("; use list_directory")
+    assert hidden.ending == ToolEnding.REFUSED_DIRECTORY
+    assert hidden.text == visible.text.removesuffix("; use list_directory")
+    assert "list_directory" not in hidden.text
