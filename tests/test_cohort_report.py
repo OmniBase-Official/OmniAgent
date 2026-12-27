@@ -1058,6 +1058,8 @@ def test_m7d_counts_trials_with_a_refused_call_and_lists_calls_by_kind(tmp_path:
                 tools_within_allowlist=False,
             ),
             where("task-04", 1, tools=["read_file"], tool_status=["none"]),
+            # SAE 05 (Low): a fault ending is not a refusal, so this trial stays out of M7d.
+            where("task-05", 1, **FAULT),
         ),
     )
     assert report.exit_code == cr.EXIT_COMPLETE
