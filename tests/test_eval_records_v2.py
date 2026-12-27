@@ -548,22 +548,24 @@ def test_an_outcome_that_names_another_version_than_its_manifest_is_refused(
 
 
 # --------------------------------------------------------------------------- #
-# 17: the frozen reporter, run from f158116's own files, still reports a version 1 run
+# 17: the frozen reporter, run from f158116's own files, still reports a version 1 run;
+# this tree's reporter v2 refuses it (ruling 267, choice 2)
 # --------------------------------------------------------------------------- #
 
 #: The LF SHA-256 of the reporter frozen for runs 1 and 2 (ruling 244).
 FROZEN_REPORTER_SHA256 = "94efb29ee46d4554d6268cc5177132e7b8be79337c95c494626f2314085ca0ab"
 
 
-def test_the_frozen_reporter_from_f158116_reports_a_version_1_run_as_todays_tree_does(
+def test_the_frozen_reporter_reports_a_version_1_run_and_reporter_v2_refuses_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Characterization of the snapshot-tree rule: runs 1 and 2 are reported from f158116.
 
     The repository the run lives in is given f158116's ``scripts/cohort_report.py`` and
     ``scripts/eval_records.py``, and the reporter runs in its own isolated interpreter, so it
-    reads with the version 1 reader it was frozen with. Its lines and exit status must equal
-    what this tree's reporter, over the dual reader, prints for the same run.
+    reads with the version 1 reader it was frozen with: it reports a clean version 1 run as
+    complete. This tree's reporter is reporter v2, which reads version 2 runs only, so it
+    refuses the same run with exit status 2 and one fixed line (ruling 267, choice 2).
     """
     import hashlib  # noqa: PLC0415 - only this test hashes a blob
 
@@ -575,7 +577,7 @@ def test_the_frozen_reporter_from_f158116_reports_a_version_1_run_as_todays_tree
         pytest.skip(f"this clone does not hold {V1_WRITER_COMMIT}")
     assert hashlib.sha256(reporter).hexdigest() == FROZEN_REPORTER_SHA256
 
-    repo, _, run_id = report_tests.write_run(tmp_path)
+    repo, _, run_id = report_tests.write_run_v1(tmp_path)
     scripts = repo / "scripts"
     scripts.mkdir()
     (scripts / "cohort_report.py").write_bytes(reporter)
@@ -595,9 +597,11 @@ def test_the_frozen_reporter_from_f158116_reports_a_version_1_run_as_todays_tree
         timeout=120,
     )
 
-    import cohort_report  # noqa: PLC0415 - this tree's reporter, over the dual reader
+    import cohort_report  # noqa: PLC0415 - this tree's reporter v2, over the dual reader
 
     code = cohort_report.main([run_id, str(freeze_path)], repository=repo)
     today = capsys.readouterr().out
-    assert frozen.returncode in (0, 1)
-    assert (frozen.returncode, frozen.stdout.splitlines()) == (code, today.splitlines())
+    assert frozen.returncode == 0
+    assert "status: COMPLETE" in frozen.stdout.splitlines()
+    assert code == cohort_report.EXIT_UNREADABLE == 2
+    assert today.splitlines() == ["the run is not schema version 2"]
