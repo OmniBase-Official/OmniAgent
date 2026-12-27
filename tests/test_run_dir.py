@@ -95,7 +95,8 @@ def test_a_file_as_run_root_is_refused_without_retrying_forever(
 
     monkeypatch.setattr(Path, "mkdir", counted_mkdir)
 
-    with pytest.raises(FileExistsError):
+    # Windows raises FileExistsError; Linux raises NotADirectoryError for this path.
+    with pytest.raises((FileExistsError, NotADirectoryError)):
         new_run_dir(root, WHEN)
 
 
