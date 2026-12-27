@@ -155,6 +155,8 @@ def take_lock(directory: Path, *, token: str | None = None) -> Path:
         except OSError:
             with suppress(OSError):
                 os.close(descriptor)
+            with suppress(OSError):
+                path.unlink()
             raise Stop(f"refused: {LOCK_NAME} could not be created", EXIT_REFUSED) from None
     os.close(descriptor)
     return path
