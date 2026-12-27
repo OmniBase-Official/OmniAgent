@@ -14,3 +14,11 @@ Times are UTC; on 2026-12-26 they are approximate (about 15 minutes) except the 
 2026-12-26 05:55 | SAE 04 | second read slices 7-8 | DONE | APPROVE, 0 findings | verified: PM re-ran byte proof -> old input + 23-byte marker; M4 mutation red | push on owner's word
 2026-12-26 06:15 | PM 09 | merge slices 7-8 | DONE | pushed, PRs mntoyg #44 and org #55, fast-forward integration to 7341501 | verified: 5/5 checks each PR; hook gates -> 3484 passed; ls-remote -> 7341501 both; ff_guard -> exit 0 | run 3 hash, reporter v2
 2026-12-26 06:30 | PM 09 | end of day | DONE | register 76f3394, this log, Codex hand-off | verified: git log -> local commits only | owner answers AIE 07; PM measures run 3 hash
+2026-12-27 02:00 | PM 09 | resume | DONE | re-checked state after the break; times today are approximate (about 15 minutes) | verified: ls-remote -> integration 7341501 both; post-merge CI -> success both | re-run Codex fixes
+2026-12-27 03:40 | PM 09 | Codex round 2 re-run | DONE | 7 fix commits; found 3 Lows (PM-1..3) | verified: gates on 7 trees -> all green, 0 connects; 11 mutations, 3 survive (PM-1) | round 3 brief
+2026-12-27 04:30 | PM 09 | Codex round 3 re-run | DONE | PM-1..3 closed | verified: gates -> 3099 and 3105 passed; unlink mutation red | SE second read
+2026-12-27 05:10 | SE reviewer | second read of Codex fixes | DONE | 5 APPROVE, 2 CHANGES REQUESTED (1 M, 2 L) | verified: PM reproduced the Linux NotADirectoryError in WSL | round 4 brief
+2026-12-27 06:30 | PM 09 | Codex round 4 re-run | DONE | race, observer docs, lock tests | verified: gates -> 3112, 3103, 3101 passed, 0 connects; L7, L8 and guard mutations red; sealed scan of 10 ranges -> 0 | push on owner's word
+2026-12-27 07:45 | PM 09 | push Codex branches | DONE | 10 branches to both remotes; 20 draft PRs | verified: ls-remote -> equal; gh pr checks -> 5/5 SUCCESS on all 20 | merge after run 3
+2026-12-27 08:00 | PM 09 | run 3 hash | DONE | measured, not frozen | verified: run_cohort check mode at 7341501 -> 86ddae09...4843, 0 connects; control at bef950c -> 3bbce07b | reporter v2
+2026-12-27 08:10 | owner | test 17 scope | DONE | AIE 07 rewrites test 17 for ruling 267 (2) | verified: test 17 read at bef950c | AIE 07 reports
