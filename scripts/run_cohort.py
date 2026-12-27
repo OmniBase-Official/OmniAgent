@@ -213,6 +213,7 @@ def run(
         )
     finally:
         cleanup_path = lock
+        # The token comparison alone decides ownership. These guards only skip an unnecessary read.
         if cleanup_path is None and not lock_was_present and not lock_attempt_refused:
             try:
                 if lock_path.read_bytes() == lock_token.encode("ascii"):
