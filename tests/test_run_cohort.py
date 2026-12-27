@@ -34,7 +34,7 @@ import cohort_report
 import eval_bank
 import grounding_cohort
 import run_cohort as runner
-from capability_probe import LOCK_NAME
+from capability_probe import LOCK_NAME, Stop, take_lock
 from eval_bank import bank_sha256, load_bank
 from eval_records import RunRecorder, read_run
 from grounding_cohort import TASKS, Preflight, protocol_sha256
@@ -328,6 +328,152 @@ def test_a_lock_that_exists_refuses_the_run_and_is_left_alone(
     )
     assert setup.lock.exists()
     assert not records_root(setup.repo).exists()
+
+
+def test_ctrl_c_immediately_after_lock_creation_removes_the_new_lock(
+    setup: Setup,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_take_lock = take_lock
+
+    def interrupt_after_creation(directory: Path, *, token: str | None = None) -> Path:
+        original_take_lock(directory, token=token)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", interrupt_after_creation)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert not setup.lock.exists()
+
+
+def test_a_foreign_lock_created_after_the_check_survives_our_interrupt(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    foreign_contents = "another run"
+
+    def foreign_lock_then_interrupt(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.write_text(foreign_contents, encoding="ascii")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", foreign_lock_then_interrupt)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.read_text(encoding="ascii") == foreign_contents
+
+
+def test_a_foreign_empty_lock_created_after_the_check_survives_our_interrupt(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def foreign_empty_lock_then_interrupt(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", foreign_empty_lock_then_interrupt)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.exists()
+    assert setup.lock.stat().st_size == 0
+
+
+def test_a_lock_read_oserror_does_not_replace_the_interrupt(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    original_read_bytes = Path.read_bytes
+
+    def fail_read_for_lock(path: Path) -> bytes:
+        if path == setup.lock:
+            raise OSError("synthetic lock read failure")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_for_lock)
+
+    def foreign_empty_lock_then_interrupt(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", foreign_empty_lock_then_interrupt)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.exists()
+    assert setup.lock.stat().st_size == 0
+
+
+def test_a_lock_present_at_the_check_survives_interrupt_before_lock_creation(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    existing_contents = "another run"
+    setup.lock.write_text(existing_contents, encoding="ascii")
+
+    def interrupt_before_creation(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", interrupt_before_creation)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.read_text(encoding="ascii") == existing_contents
+
+
+def test_a_refused_lock_attempt_does_not_remove_a_foreign_lock(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    foreign_contents = "another run"
+
+    def foreign_lock_then_refuse(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.write_text(foreign_contents, encoding="ascii")
+        raise Stop(
+            f"refused: {LOCK_NAME} exists, so a model run may be in progress",
+            runner.EXIT_REFUSED,
+        )
+
+    monkeypatch.setattr(runner, "take_lock", foreign_lock_then_refuse)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_REFUSED
+    assert capsys.readouterr().out == (
+        f"refused: {LOCK_NAME} exists, so a model run may be in progress\n"
+    )
+    assert setup.lock.read_text(encoding="ascii") == foreign_contents
+
+
+def test_a_vanished_owned_lock_is_reported_and_fails_the_run(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def remove_lock_then_succeed(**_: object) -> int:
+        setup.lock.unlink()
+        return runner.EXIT_OK
+
+    monkeypatch.setattr(runner, "_run_locked", remove_lock_then_succeed)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_FAILED
+    assert capsys.readouterr().out == f"failed: {LOCK_NAME} was already gone\n"
 
 
 def test_the_lock_is_removed_when_a_step_fails_unexpectedly(

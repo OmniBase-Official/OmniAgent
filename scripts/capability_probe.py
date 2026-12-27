@@ -42,6 +42,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -127,7 +128,17 @@ def normalise_digest(text: object) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-def take_lock(directory: Path) -> Path:
+def _write_lock_token(descriptor: int, token: str) -> None:
+    token_bytes = token.encode("ascii")
+    offset = 0
+    while offset < len(token_bytes):
+        written = os.write(descriptor, token_bytes[offset:])
+        if written <= 0:
+            raise OSError("lock token write did not advance")
+        offset += written
+
+
+def take_lock(directory: Path, *, token: str | None = None) -> Path:
     """Create the eval lock, exclusively. Refuse if it exists: a model run may be in progress."""
     path = directory / LOCK_NAME
     try:
@@ -138,6 +149,15 @@ def take_lock(directory: Path) -> Path:
         ) from None
     except OSError:
         raise Stop(f"refused: {LOCK_NAME} could not be created", EXIT_REFUSED) from None
+    if token is not None:
+        try:
+            _write_lock_token(descriptor, token)
+        except OSError:
+            with suppress(OSError):
+                os.close(descriptor)
+            with suppress(OSError):
+                path.unlink()
+            raise Stop(f"refused: {LOCK_NAME} could not be created", EXIT_REFUSED) from None
     os.close(descriptor)
     return path
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
 import socket
 import sys
 from collections.abc import Callable
@@ -426,6 +427,22 @@ def test_an_existing_lock_stops_everything_and_is_left_alone(
         lock_of(run).read_text(encoding="utf-8") == "another run"
     ), "someone else's lock was removed"
     assert text(run) == f"refused: {LOCK} exists, so a model run may be in progress\n"
+
+
+def test_a_failed_lock_token_write_removes_the_new_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_write(_descriptor: int, _data: bytes) -> int:
+        raise OSError("synthetic write failure")
+
+    monkeypatch.setattr(os, "write", fail_write)
+
+    with pytest.raises(probe.Stop) as caught:
+        probe.take_lock(tmp_path, token=str(tmp_path))
+
+    assert caught.value.code == probe.EXIT_REFUSED
+    assert caught.value.line == f"refused: {LOCK} could not be created"
+    assert not (tmp_path / LOCK).exists()
 
 
 def test_the_lock_exists_for_every_request_and_is_gone_afterwards(
