@@ -138,11 +138,12 @@ def expected_hash(setup: Setup) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_frozen_model_is_ruling_223_and_the_demo_profile() -> None:
+def test_the_frozen_model_is_rulings_223_and_269_and_the_demo_profile() -> None:
+    """Ruling 223 froze the model digest; ruling 269 moved the runtime from 0.40.25 to 0.40.26."""
     demo = tomllib.loads((PROJECT / "omniagent.toml").read_text(encoding="utf-8"))
     assert demo["profile"]["demo"]["model"] == runner.MODEL_TAG
     assert f"sha256:{PROBE_DIGEST}" == runner.MODEL_DIGEST
-    assert runner.RUNTIME_VERSION == "0.40.25"
+    assert runner.RUNTIME_VERSION == "0.40.26"
 
 
 def test_the_cohort_id_names_run_3() -> None:

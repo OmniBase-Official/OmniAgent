@@ -74,11 +74,12 @@ from openai import OpenAI
 
 from agent import AgentConfig, build_openai_client
 
-#: Owner ruling 223: the served model and runtime frozen for the pilot (AIE 05's proposal, 1.1,
-#: holds the same values; the capability probe's tests use them as its fixture).
+#: Owner ruling 223: the served model and runtime frozen for the pilot (AIE 05's proposal, 1.1).
+#: Owner ruling 269: run 3 moves the runtime from 0.40.25 to 0.40.26 with the same model digest.
+#: The capability probe's and model observer's tests keep their own runtime fixture strings.
 MODEL_TAG = "omniagent-v2"
 MODEL_DIGEST = "sha256:05ba6fe701c5cb9d8e903c4514b75b70e655ff4936368b1fc2cfeb9356156cbf"
-RUNTIME_VERSION = "0.40.25"
+RUNTIME_VERSION = "0.40.26"
 #: The cohort id every record carries. A plain constant: one cohort, run once. It names run 3
 #: (ruling 263), so run 3 shares no cohort id, and so no cohort hmac, with runs 1 and 2, which
 #: ran as "pilot-react-baseline" under the old stop rule.
