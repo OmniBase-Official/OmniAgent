@@ -20,9 +20,10 @@ built, before any I/O), an HTTP status other than 200 (a redirect included: it i
 timeout, a connection failure, a reply too large or not a JSON object, a tag that is missing or
 named by more than one entry, a digest that is not a sha256, and a version that is not a short
 plain string. There is no retry. Every error text is one of the fixed reasons below and never holds
-anything the server sent. The deadline is checked before each request and between raw chunks; a
-single blocking read may overrun it by up to the time remaining when the request started. Nothing
-here prints or logs.
+anything the server sent. The deadline is checked before each request and between raw body chunks.
+While headers or a single chunk are being received, each socket read may wait up to the time that
+remained when the request started. A server that keeps sending bytes slowly can delay the call well
+past the deadline, so there is no hard bound. Nothing here prints or logs.
 """
 
 from __future__ import annotations
@@ -88,8 +89,10 @@ def _bounded_body(response: httpx.Response, deadline: float) -> bytes:
 def _read_json(client: httpx.Client, url: str, deadline: float) -> dict[str, Any]:
     """GET ``url`` and read within the shared deadline and body-size limit.
 
-    The deadline is checked before each request and between raw chunks; a single blocking read may
-    overrun it by up to the time remaining when the request started.
+    The deadline is checked before each request and between raw body chunks. While headers or a
+    single chunk are being received, each socket read may wait up to the time that remained when
+    the request started. A server that keeps sending bytes slowly can delay the call well past the
+    deadline, so there is no hard bound.
     """
     try:
         remaining = deadline - monotonic()
