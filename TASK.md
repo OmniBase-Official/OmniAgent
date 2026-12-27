@@ -8,12 +8,17 @@ Keep the CLI-first 0.1.0 line healthy, and add a repeatable, local-only evaluati
 
 - The `omniagent` console command, tested from the wheel and the source distribution. Windows artifact tests use `--no-deps` in a target directory. Linux CI installs both artifacts in separate fresh virtual environments with dependencies, then runs `pip check` and `omniagent --help`.
 - A documentation clean-up: contributing, security, conduct and architecture documents, and a reorganised README.
-- A loader for the local evaluation bank (`scripts/eval_bank.py`) that compares a pinned SHA-256 before it parses the bank. The bank is not published.
+- Evaluation-run records with 90-day retention, commits `ac06b6d` and `3bd8d6b`.
+- The frozen evaluation-bank hash pin, commit `d340e57`.
+- A loader for the local evaluation bank (`scripts/eval_bank.py`) compares a pinned SHA-256 before it parses the bank; the bank is not published.
+- Proposal A v2 slices 1–5, merged on 2026-12-26 through mirror PR #42 and organization PR #53 at commit `25483e1`.
+- Rule B (slice 6), first implemented in `8313048` and fixed in `bef950c`, merged through mirror PR #43 and organization PR #54 at `bef950c`.
+- Proposal A slices 7–8, the protocol-hash marker for cohort ID `pilot-react-run3` and the contract amendment, merged at integration `7341501` through mirror PR #44 and organization PR #55 on 2026-12-26.
 - At the last check, on 2026-12-23, GitHub reported no open Dependabot or code-scanning alerts (RECORDED, not re-measured for this change).
 
 ## Next
 
-Two changes are written and in review, not merged: records of evaluation runs with a 90-day retention script, and a change that makes a run accept only the frozen bank hash. After review they go in through pull requests to `integration/canonical-20261122`.
+As of integration `7341501`, Proposal A slices 1–8 are merged. Reporter v2 for cohort run 3 and the run 3 re-freeze remain open. Cohort run 3 is not authorized.
 
 ## Open edge cases
 
