@@ -364,6 +364,53 @@ def test_a_foreign_lock_created_after_the_check_survives_our_interrupt(
     assert setup.lock.read_text(encoding="ascii") == foreign_contents
 
 
+def test_a_foreign_empty_lock_created_after_the_check_survives_our_interrupt(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def foreign_empty_lock_then_interrupt(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", foreign_empty_lock_then_interrupt)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.exists()
+    assert setup.lock.stat().st_size == 0
+
+
+def test_a_lock_read_oserror_does_not_replace_the_interrupt(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    original_read_bytes = Path.read_bytes
+
+    def fail_read_for_lock(path: Path) -> bytes:
+        if path == setup.lock:
+            raise OSError("synthetic lock read failure")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_for_lock)
+
+    def foreign_empty_lock_then_interrupt(_directory: Path, *, token: str | None = None) -> Path:
+        _ = token
+        assert not setup.lock.exists()
+        setup.lock.touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "take_lock", foreign_empty_lock_then_interrupt)
+
+    code = call(setup, ["--run"], observer_factory=never, client_factory=never)
+
+    assert code == runner.EXIT_CANCELLED
+    assert capsys.readouterr().out == "cancelled\n"
+    assert setup.lock.exists()
+    assert setup.lock.stat().st_size == 0
+
+
 def test_a_lock_present_at_the_check_survives_interrupt_before_lock_creation(
     setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
