@@ -22,7 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from run_dir import new_run_dir, write_manifest
+from run_dir import STAMP_FORMAT, new_run_dir, write_manifest
 
 # tzinfo because ruff DTZ001 refuses a naive datetime, and the generator passes
 # an aware one; the plan's snippet omitted it.
@@ -44,11 +44,99 @@ def test_two_runs_in_the_same_second_do_not_collide(tmp_path: Path) -> None:
     assert second.name.endswith("-2")
 
 
+def test_a_directory_created_after_the_exists_check_gets_the_next_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stamp_dir = tmp_path / WHEN.strftime(STAMP_FORMAT)
+    stamp_dir.mkdir()
+    original_exists = Path.exists
+    reported_absent = False
+
+    def exists_once(path: Path) -> bool:
+        nonlocal reported_absent
+        if path == stamp_dir and not reported_absent:
+            reported_absent = True
+            return False
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists_once)
+
+    run = new_run_dir(tmp_path, WHEN)
+
+    assert run == tmp_path / f"{WHEN.strftime(STAMP_FORMAT)}-2"
+
+
+def test_existing_stamp_and_second_suffix_advance_to_third_suffix(tmp_path: Path) -> None:
+    stamp = WHEN.strftime(STAMP_FORMAT)
+    (tmp_path / stamp).mkdir()
+    (tmp_path / f"{stamp}-2").mkdir()
+
+    run = new_run_dir(tmp_path, WHEN)
+
+    assert run == tmp_path / f"{stamp}-3"
+
+
+def test_a_file_as_run_root_is_refused_without_retrying_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "not-a-directory"
+    root.write_text("file", encoding="utf-8")
+    original_mkdir = Path.mkdir
+    calls = 0
+
+    def counted_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        if calls > 3:
+            raise RuntimeError("directory creation loop exceeded")
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", counted_mkdir)
+
+    # Windows raises FileExistsError; Linux raises NotADirectoryError for this path.
+    with pytest.raises((FileExistsError, NotADirectoryError)):
+        new_run_dir(root, WHEN)
+
+
 def test_a_third_run_in_the_same_second_keeps_counting(tmp_path: Path) -> None:
     for _ in range(2):
         new_run_dir(tmp_path, WHEN)
 
     assert new_run_dir(tmp_path, WHEN).name.endswith("-3")
+
+
+def test_stamp_format_names_runs_by_second() -> None:
+    assert STAMP_FORMAT == "%Y%m%dT%H%M%S"
+
+
+def test_a_manifest_names_all_missing_fields_in_required_order(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+
+    with pytest.raises(KeyError) as caught:
+        write_manifest(run, {})
+
+    assert "base_model, examples, strategy" in str(caught.value)
+
+
+def test_a_manifest_is_utf8_json_with_a_final_newline(tmp_path: Path) -> None:
+    run = new_run_dir(tmp_path, WHEN)
+
+    content = write_manifest(run, REQUIRED).read_bytes()
+    decoded = content.decode("utf-8")
+
+    assert decoded.endswith("\n")
+    assert json.loads(decoded)["run"] == run.name
+
+
+def test_new_run_dir_creates_missing_parent_directories(tmp_path: Path) -> None:
+    root = tmp_path / "missing" / "nested" / "runs"
+
+    run = new_run_dir(root, WHEN)
+
+    assert root.is_dir()
+    assert run.is_dir()
 
 
 def test_a_manifest_without_the_required_fields_is_refused(tmp_path: Path) -> None:

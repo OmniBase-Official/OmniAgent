@@ -37,11 +37,16 @@ def new_run_dir(root: Path, when: datetime) -> Path:
     stamp = when.strftime(STAMP_FORMAT)
     candidate = root / stamp
     attempt = 1
-    while candidate.exists():
-        attempt += 1
-        candidate = root / f"{stamp}-{attempt}"
-    candidate.mkdir(parents=True)
-    return candidate
+    while True:
+        try:
+            candidate.mkdir(parents=True)
+        except FileExistsError:
+            if not root.is_dir():
+                raise
+            attempt += 1
+            candidate = root / f"{stamp}-{attempt}"
+        else:
+            return candidate
 
 
 def write_manifest(run: Path, fields: Mapping[str, object]) -> Path:
