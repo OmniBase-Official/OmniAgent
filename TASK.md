@@ -14,11 +14,14 @@ Keep the CLI-first 0.1.0 line healthy, and add a repeatable, local-only evaluati
 - Proposal A v2 slices 1–5, merged on 2026-12-26 through mirror PR #42 and organization PR #53 at commit `25483e1`.
 - Rule B (slice 6), first implemented in `8313048` and fixed in `bef950c`, merged through mirror PR #43 and organization PR #54 at `bef950c`.
 - Proposal A slices 7–8, the protocol-hash marker for cohort ID `pilot-react-run3` and the contract amendment, merged at integration `7341501` through mirror PR #44 and organization PR #55 on 2026-12-26.
+- Reporter v2 for cohort run 3, merged at `7d348b8` through mirror PR #55 and organization PR #66.
+- The run 3 runtime pin, merged at `62481f2` through mirror PR #56 and organization PR #67.
+- Cohort run 3 was frozen, ran and was attested on 2026-12-27.
 - At the last check, on 2026-12-23, GitHub reported no open Dependabot or code-scanning alerts (RECORDED, not re-measured for this change).
 
 ## Next
 
-As of integration `7341501`, Proposal A slices 1–8 are merged. Reporter v2 for cohort run 3 and the run 3 re-freeze remain open. Cohort run 3 is not authorized.
+As of the landing branch over `62481f2`, Proposal A slices 1–8, reporter v2 and the run 3 runtime pin are merged, and cohort run 3 was frozen, ran and was attested on 2026-12-27. The ten Codex follow-up branches (mirror PRs #45–#54, organization PRs #56–#65) land on integration through this landing branch.
 
 ## Open edge cases
 
