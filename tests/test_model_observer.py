@@ -8,11 +8,12 @@ runs for every request. No test points the observer at a real model server.
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,17 +77,45 @@ class FakeServer:
         self.requests.append(request)
         answer = {"/api/version": self.version, "/api/tags": self.models}.get(request.url.path)
         if answer is None:
-            return httpx.Response(404, json={"error": CANARY}, request=request)
+            body = json.dumps({"error": CANARY}).encode()
+            return httpx.Response(404, stream=httpx.ByteStream(body), request=request)
         if isinstance(answer, BaseException):
             raise answer
         if callable(answer):
             return answer(request)
         if isinstance(answer, bytes):
-            return httpx.Response(200, content=answer, request=request)
-        return httpx.Response(200, json=answer, request=request)
+            return httpx.Response(200, stream=httpx.ByteStream(answer), request=request)
+        return httpx.Response(
+            200, stream=httpx.ByteStream(json.dumps(answer).encode()), request=request
+        )
 
     def paths(self) -> list[str]:
         return [request.url.path for request in self.requests]
+
+
+@dataclass
+class AdvancingStream(httpx.SyncByteStream):
+    chunks: tuple[bytes, ...]
+    clock: list[float]
+    advance_seconds: float
+    yielded: int = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self.chunks:
+            self.clock[0] += self.advance_seconds
+            self.yielded += 1
+            yield chunk
+
+
+@dataclass
+class AdvancingAfterLastChunkStream(httpx.SyncByteStream):
+    chunk: bytes
+    clock: list[float]
+    advance_seconds: float
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield self.chunk
+        self.clock[0] += self.advance_seconds
 
 
 @pytest.fixture
@@ -139,6 +168,196 @@ def test_the_observer_returns_the_preflight_form_of_digest_and_version(server: F
 
 def test_a_matching_server_passes_the_cohort_check(server: FakeServer) -> None:
     assert _model_mismatch(preflight(), LoopbackModelObserver(BASE_URL, TAG)) is None
+
+
+def test_a_fast_observer_call_finishes_within_its_total_deadline(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(observer_module, "monotonic", lambda: 0.0)
+
+    assert LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)() == (
+        f"sha256:{DIGEST}",
+        VERSION,
+    )
+    assert server.paths() == ["/api/version", "/api/tags"]
+
+
+def test_streaming_across_both_gets_is_stopped_by_one_total_deadline(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+
+    def response(request: httpx.Request) -> httpx.Response:
+        chunks: tuple[bytes, ...]
+        if request.url.path == "/api/version":
+            chunks = (b'{"version":', f'"{VERSION}"'.encode(), b"}")
+        else:
+            chunks = (b'{"models":[', json.dumps(entry()).encode() + b"]}")
+        return httpx.Response(
+            200,
+            stream=AdvancingStream(chunks, clock, 0.6),
+            request=request,
+        )
+
+    server.version = response
+    server.models = response
+    observer = LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)
+
+    with pytest.raises(ModelUnobservableError) as caught:
+        observer()
+
+    assert str(caught.value) == REQUEST_FAILED
+    assert server.paths() == ["/api/version", "/api/tags"]
+
+
+def test_total_deadline_refusal_maps_to_model_unobservable(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+
+    def response(request: httpx.Request) -> httpx.Response:
+        chunks = (b'{"version":', f'"{VERSION}"'.encode(), b"}")
+        return httpx.Response(
+            200,
+            stream=AdvancingStream(chunks, clock, 0.75),
+            request=request,
+        )
+
+    server.version = response
+    observer = LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)
+
+    assert _model_mismatch(preflight(), observer) == "model_unobservable"
+    assert server.paths() == ["/api/version"]
+
+
+def test_gzip_empty_blocks_are_checked_as_raw_chunks_before_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+    header = bytes.fromhex("1f8b08000000000002ff")
+    empty_nonfinal_block = bytes.fromhex("000000ffff")
+    empty_final_block = bytes.fromhex("010000ffff")
+    trailer = bytes.fromhex("0000000000000000")
+    chunks = (header, *(empty_nonfinal_block for _ in range(1_000)), empty_final_block, trailer)
+    assert gzip.decompress(b"".join(chunks)) == b""
+    stream = AdvancingStream(chunks, clock, 0.003)
+    request = httpx.Request("GET", "http://127.0.0.1:11434/api/version")
+    response = httpx.Response(
+        200,
+        headers={"content-encoding": "gzip"},
+        stream=stream,
+        request=request,
+    )
+
+    with pytest.raises(ModelUnobservableError) as caught:
+        observer_module._bounded_body(response, deadline=2.0)
+
+    assert str(caught.value) == REQUEST_FAILED
+    assert stream.yielded < len(chunks)
+
+
+@pytest.mark.parametrize(
+    ("content_encoding", "should_read"),
+    [(None, True), ("identity", True), ("gzip", False)],
+)
+def test_only_absent_or_identity_content_encoding_is_read(
+    server: FakeServer, content_encoding: str | None, should_read: bool
+) -> None:
+    body = json.dumps({"version": VERSION}).encode()
+    stream = AdvancingStream((body,), [0.0], 0.0)
+
+    def encoded(request: httpx.Request) -> httpx.Response:
+        headers = {} if content_encoding is None else {"content-encoding": content_encoding}
+        return httpx.Response(
+            200,
+            headers=headers,
+            stream=stream,
+            request=request,
+        )
+
+    server.version = encoded
+
+    if should_read:
+        assert observe() == (f"sha256:{DIGEST}", VERSION)
+        assert stream.yielded == 1
+    else:
+        refused(REQUEST_FAILED)
+        assert stream.yielded == 0
+
+
+def test_requests_advertise_identity_and_use_the_remaining_read_timeout(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    started: list[float] = []
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+
+    def answer(
+        body: bytes, advance_seconds: float = 0.0
+    ) -> Callable[[httpx.Request], httpx.Response]:
+        def reply(request: httpx.Request) -> httpx.Response:
+            started.append(clock[0])
+            stream = AdvancingAfterLastChunkStream(body, clock, advance_seconds)
+            return httpx.Response(200, stream=stream, request=request)
+
+        return reply
+
+    server.version = answer(json.dumps({"version": VERSION}).encode(), 0.5)
+    server.models = answer(json.dumps(tags()).encode())
+
+    assert LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)() == (
+        f"sha256:{DIGEST}",
+        VERSION,
+    )
+
+    assert len(server.requests) == 2
+    for request, request_started in zip(server.requests, started, strict=True):
+        assert request.headers["accept-encoding"] == "identity"
+        timeout = request.extensions["timeout"]
+        assert isinstance(timeout, dict)
+        assert timeout["read"] <= 2.0 - request_started
+
+
+def test_endless_drip_is_stopped_before_all_raw_chunks_are_pulled(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+    stream = AdvancingStream((b"x",) * 1_000, clock, 0.01)
+
+    def drip(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream, request=request)
+
+    server.version = drip
+
+    with pytest.raises(ModelUnobservableError) as caught:
+        LoopbackModelObserver(BASE_URL, TAG, timeout_seconds=2.0)()
+
+    assert str(caught.value) == REQUEST_FAILED
+    assert stream.yielded < 1_000
+
+
+def test_deadline_is_checked_after_the_last_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(observer_module, "monotonic", lambda: clock[0])
+    stream = AdvancingAfterLastChunkStream(
+        json.dumps({"version": VERSION}).encode(), clock, 2.1
+    )
+    response = httpx.Response(
+        200,
+        stream=stream,
+        request=httpx.Request("GET", "http://127.0.0.1:11434/api/version"),
+    )
+
+    with pytest.raises(ModelUnobservableError) as caught:
+        observer_module._bounded_body(response, deadline=2.0)
+
+    assert str(caught.value) == REQUEST_FAILED
 
 
 def test_a_changed_digest_is_model_drift(server: FakeServer) -> None:
@@ -394,10 +613,11 @@ def test_no_server_text_reaches_an_error_a_print_or_a_log(
 
     def answer(status: int) -> Callable[[httpx.Request], httpx.Response]:
         def reply(request: httpx.Request) -> httpx.Response:
+            body = json.dumps({"version": CANARY, "error": CANARY}).encode()
             return httpx.Response(
                 status,
                 headers={"x-canary": CANARY},
-                json={"version": CANARY, "error": CANARY},
+                stream=httpx.ByteStream(body),
                 request=request,
             )
 

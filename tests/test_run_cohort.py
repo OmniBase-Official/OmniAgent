@@ -466,10 +466,12 @@ class FakeServer:
         self.requests.append(request)
         path = request.url.path
         if path == "/api/version":
-            return httpx.Response(200, json={"version": runner.RUNTIME_VERSION}, request=request)
+            body = json.dumps({"version": runner.RUNTIME_VERSION}).encode()
+            return httpx.Response(200, stream=httpx.ByteStream(body), request=request)
         if path == "/api/tags":
             models = [{"name": f"{runner.MODEL_TAG}:latest", "digest": PROBE_DIGEST}]
-            return httpx.Response(200, json={"models": models}, request=request)
+            body = json.dumps({"models": models}).encode()
+            return httpx.Response(200, stream=httpx.ByteStream(body), request=request)
         if path == "/v1/chat/completions":
             return httpx.Response(200, json=_completion(FINAL), request=request)
         return httpx.Response(404, json={"error": CANARY}, request=request)
