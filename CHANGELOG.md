@@ -13,7 +13,7 @@ Version `0.1.0` is the first release. The entries below summarize the integratio
 ### Security
 - The optional training extra pins Transformers to the Dependabot-patched version `5.25.0`.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-11
 
 ### Added
 - A local-only ReAct agent that talks to a model on the user's machine, with structured logging and a pytest suite.
