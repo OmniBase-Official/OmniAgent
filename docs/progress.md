@@ -22,3 +22,8 @@ Times are UTC; on 2026-12-26 they are approximate (about 15 minutes) except the 
 2026-12-27 07:45 | PM 09 | push Codex branches | DONE | 10 branches to both remotes; 20 draft PRs | verified: ls-remote -> equal; gh pr checks -> 5/5 SUCCESS on all 20 | merge after run 3
 2026-12-27 08:00 | PM 09 | run 3 hash | DONE | measured, not frozen | verified: run_cohort check mode at 7341501 -> 86ddae09...4843, 0 connects; control at bef950c -> 3bbce07b | reporter v2
 2026-12-27 08:10 | owner | test 17 scope | DONE | AIE 07 rewrites test 17 for ruling 267 (2) | verified: test 17 read at bef950c | AIE 07 reports
+2026-12-27 08:40 | AIE 07 | reporter v2 | DONE | e723ac6, c93ba79 on bef950c | verified: gates -> 3505 passed; 19 mutations red | PM re-run
+2026-12-27 09:10 | PM 09 | re-run reporter v2 | DONE | own trees at c93ba79 and a local merge onto 7341501 | verified: pytest under socket guard -> 3505 and 3508 passed, 0 connects; 5 mutations red; sealed scan -> 0 | SAE read
+2026-12-27 09:15 | owner | ruling 268 | DONE | no stricter checks in reporter v2 | verified: - | SAE 05
+2026-12-27 09:50 | SAE 05 | second read reporter v2 | DONE | APPROVE, 1 Low (M7d test lacks a fault trial) | verified: PM reproduced M10 -> 164 passed (survives) | fix and rebase
+2026-12-27 10:00 | AIE 07 | fix and rebase | PARTIAL | rebased tip 7d348b8, gates running | verified: pending | PM re-run, push on owner's word
