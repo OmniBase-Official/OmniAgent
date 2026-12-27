@@ -2079,3 +2079,11 @@ The branch adds 4 new files, +1486 lines, and changes no existing file.
 - AIE 07 finishes reporter v2; PM re-runs; SAE second read; rebase onto the merged head; push, PR and merge on the owner's word.
 - At the merged commit: re-measure the protocol hash, AIE re-freezes the snapshot, the owner freezes the reporter hash and the snapshot.
 - Run 3 on the owner's word; then the Codex draft PRs merge on the owner's word.
+
+**Reporter v2 coded, re-run and second-read (2026-12-27, PM 09 chat).**
+- AIE 07 coded reporter v2 on `bef950c`: `e723ac6` (the reporter, under rulings 260, 264, 266 and 267) and `c93ba79` (test 17 rewritten as the owner chose). `scripts/cohort_report.py` at `c93ba79`: LF sha256 `8be6a14090ad37d1e0cb35f9cd0668212ae0950f7ee7a10c8f45a23e3657f987`, blob `ec1b968fb802e9515d5d27527f3ad92449b4966e`, 1320 lines.
+- **268** "No, keep to 3.2": no stricter G4 checks (not "`tool_fault` implies a `fault` ending", not "a rule B word only at tool `unknown`"); the harness already enforces both when it writes.
+- PM 09 re-run (MEASURED) in its own detached trees: at `c93ba79` ruff clean, mypy and linux clean (96 files), pytest 3505 passed, 8 skipped, 0 connects; on a local test merge onto `7341501` (never pushed) 3508 passed, 0 connects; five independent mutations red (v1 refusal off; ending/status agreement off; the rule B line drops a word; M7d numerator `> 1`; M6a judges `tool_fault`); counts-only sealed scan `bef950c..c93ba79` 0.
+- **SAE 05** second read (`.scratch/sae-review/REPORT-reporter-v2-2026-12-27.md`, sha256 `b2734a2e2d878f47f38d20b82c06baf3b4ed5ec34d72adb126da7c578d95a04d`): **APPROVE**, one Low: the M7d test has no trial with a fault, so counting a `fault` ending as a refusal survives (PM 09 reproduced it: 164 passed). Question noted for the freeze: record `eval_records.py`'s blob next to the reporter's, since the reporter takes its words from it at run time.
+- The owner chose: AIE 07 adds the missing test (test only, so the reporter's freeze values do not change) and rebases onto `7341501` so integration can move fast-forward; PM re-runs; push and PR on the owner's word. In progress: rebased tip `7d348b8`, its gates running.
+- Leftover folders from SAE 05's tree (`.scratch/sae-rv2`, `.scratch/sae-rv2-mut`, one backup file) need the owner to remove them.
