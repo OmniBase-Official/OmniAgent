@@ -528,6 +528,7 @@ def test_e6_name_only_in_the_working_tree_fails(fresh: Repo) -> None:
         ("paths", "Also `pkg/`, `old.txt` and `tests/test_tools.py`."),
         ("names", "Also `ValueError` and `open`."),
         ("test ids", " ".join(f"`tests/test_tools.py::{name}`" for name in "abcd")),
+        ("hex words", "Hashes: sha256 b02f067e3968d63d and sha256 c02f067e3968d63d."),
     ],
 )
 def test_f2_too_many_names_is_a_usage_error_not_a_cut(
@@ -562,6 +563,9 @@ def test_f2_cli_exits_2_with_a_bounded_line(repo: Repo, tmp_path: Path) -> None:
         "See commit 0bad1dea5 for it.",
         "Pinned `0bad1dea5` here.",
         "Diff 0bad1dea5..HEAD here.",
+        "See commit 0bad1dea5f00d for it.",
+        "Pinned `0bad1dea5f00d` here.",
+        "Diff 0bad1dea5f00d..HEAD here.",
     ],
 )
 def test_f3_hex_word_in_a_sha_context_is_checked(repo: Repo, line: str) -> None:
@@ -686,6 +690,7 @@ def test_f8_fix_text_status_words_and_spanned_labels_are_not_claims(
         "Fix: applied in the next commit; all tests pass now.",
         "- **Fix:** done, and the full suite is green (ran pytest).",
         "Fix: guarded; 3890 passed.",
+        "Fix: add a guard; all tests pass now.",
     ],
 )
 def test_r1_run_result_after_fix_still_needs_a_label(repo: Repo, text: str) -> None:
@@ -735,6 +740,7 @@ def test_r3_short_exit_status_after_a_suite_noun_is_a_claim(repo: Repo, text: st
         "Fix: the checker should exit 2 with a bounded line.",
         "Fix: exit 2 with a bounded line.",
         "The checker must exit 2 with a bounded line.",
+        "A bad range gives exit 2 and a bounded line.",
     ],
 )
 def test_r3_exit_status_in_a_proposal_is_not_a_claim(repo: Repo, text: str) -> None:
@@ -742,7 +748,7 @@ def test_r3_exit_status_in_a_proposal_is_not_a_claim(repo: Repo, text: str) -> N
 
 
 def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
-    fix = "  Fix: make the tests fail with exit code 2.\n"
+    fix = "  Fix: exit code 2 with a bounded line.\n"
     text = repo.good().replace("see `pkg/tools.py`.\n", "see `pkg/tools.py`.\n" + fix)
     assert failures(repo, text) == []
 
