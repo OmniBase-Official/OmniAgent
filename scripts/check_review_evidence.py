@@ -123,12 +123,21 @@ RUN_CLAIM = re.compile(
     r"\b(?:ran|re-?ran|executed)\b"
     r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}?"
     r"\b(?:pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b"
-    r"|\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
-    r"|\bexit\s*[=:]\s*-?[0-9]+\b"
-    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
     r"|\b[0-9]+\s+(?:passed|failed)\b",
     re.IGNORECASE,
 )
+EXIT_CLAIM = re.compile(
+    r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
+    r"|\bexit\s*[=:]\s*-?[0-9]+\b"
+    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b",
+    re.IGNORECASE,
+)
+# A run word in a clause that holds one of these words proposes; it does not claim (E7).
+PROPOSING = frozenset(
+    {"so", "until", "unless", "if", "should", "will", "would", "must", "can", "could", "need",
+     "needs", "make", "makes", "add", "change", "keep", "stay", "stays", "raise", "return"}
+)
+CLAUSE_BREAK = re.compile(r"[,;:!?]|\.\s")
 LIST_ITEM = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+")
 # Quote marks, then an optional list marker and bold: what may come before a label or a Fix:.
 LINE_LEAD = r"^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
@@ -863,6 +872,19 @@ def claim_units(parsed: Parsed) -> list[tuple[int, int, str]]:
     return units
 
 
+def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
+    """Whether ``prose`` (spans removed) holds a run claim that no proposing word turns into a
+    proposal. In a ``Fix:`` unit an exit status is always a proposal."""
+    patterns = [RUN_CLAIM] if fix_unit else [RUN_CLAIM, EXIT_CLAIM]
+    for pattern in patterns:
+        for match in pattern.finditer(prose):
+            breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
+            clause = prose[(breaks[-1] if breaks else 0) : match.end()]
+            if not PROPOSING & set(re.findall(r"[a-z]+", clause.lower())):
+                return True
+    return False
+
+
 def check_claims(checker: Checker, parsed: Parsed) -> None:
     """E7 and E8: run claims carry a label, MEASURED/RECORDED carry command and output."""
     fence_starts = {fence.line: fence for fence in parsed.fences}
@@ -879,7 +901,7 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
     for first, last, text in claim_units(parsed):
         prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
         labels = set(LABEL.findall(prose))
-        claims = not FIX_START.match(text) and bool(RUN_CLAIM.search(prose))
+        claims = claims_a_run(prose, fix_unit=bool(FIX_START.match(text)))
         if not claims and not labels & {"MEASURED", "RECORDED"}:
             continue
         if not labels:

@@ -633,7 +633,8 @@ def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: s
     [
         "Fix: return exit code 2 so the tests fail loudly.",
         "  Fix: raise CheckError (exit=2) and the gates stay green.",
-        "- **Fix:** the suite fails until the guard is back.",
+        "- **Fix:** make the suite fail until the guard is back.",
+        "The tests should pass once the guard is back.",
         "The script should exit 2 on a bad range.",
         "The rules use the `MEASURED:` and `VERIFIED:` prefixes.",
         "The guard returns `exit code 2` here.",
@@ -643,6 +644,18 @@ def test_f8_fix_text_status_words_and_spanned_labels_are_not_claims(
     repo: Repo, text: str
 ) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix: applied in the next commit; all tests pass now.",
+        "- **Fix:** done, and the full suite is green (ran pytest).",
+        "Fix: guarded; 3890 passed.",
+    ],
+)
+def test_r1_run_result_after_fix_still_needs_a_label(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
 
 
 def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
