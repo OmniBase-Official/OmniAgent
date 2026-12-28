@@ -201,6 +201,43 @@ def test_cli_single_commit_form_reviews_its_parent_diff(repo: Repo, tmp_path: Pa
     assert (done.returncode, done.stdout) == (0, "")
 
 
+@pytest.fixture
+def root_commit(tmp_path: Path) -> tuple[Path, str]:
+    """A repository whose only commit has no parent: its base is the empty tree."""
+    root = tmp_path / "root"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "core.autocrlf", "false")
+    write(root, "pkg/tools.py", BASE_TOOLS)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "root")
+    return root, git(root, "rev-parse", "HEAD")
+
+
+ROOT_REVIEW = """# Review of {sha}
+
+- [MINOR] `pkg/tools.py:{line}` reads the path without a check:
+  ```{info}
+  {quote}
+  ```
+
+QA: 1 findings (0/0/0/1) - 0 reproduced - not tested: nothing
+"""
+
+
+def test_f7_root_commit_is_reviewed_against_the_empty_tree(root_commit: tuple[Path, str]) -> None:
+    root, sha = root_commit
+
+    def check(line: int, info: str, quote: str) -> list[str]:
+        text = ROOT_REVIEW.format(sha=sha, line=line, info=info, quote=quote)
+        return rules(cre.check(root, None, text, commit=sha))
+
+    assert check(5, "python", "return open(path).read()") == []
+    assert check(5, "diff", "+    return open(path).read()") == []
+    assert check(5, "diff", "-    return open(path).read()") == ["E5"]
+    assert check(10, "python", "return open(path).read()") == ["E4"]
+
+
 # --------------------------------------------------------------------------- E1 head named
 
 
