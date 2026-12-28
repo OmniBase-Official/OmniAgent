@@ -33,3 +33,11 @@ Times are UTC; on 2026-12-26 they are approximate (about 15 minutes) except the 
 2026-12-27 11:30 | PM 09 | live model read x2 | DONE | under the eval lock, removed each time | verified: digest_matches=yes; observed runtime 0.40.26 vs frozen 0.40.25 | owner ruling
 2026-12-27 11:35 | owner | ruling 269 | DONE | accept Ollama 0.40.26 | verified: - | SE 11
 2026-12-27 12:00 | PM 09 | re-run runtime pin | DONE | 62481f2 | verified: gates -> 3508 passed, 0 connects; mutation red; sealed scan -> 0 | push, PR, merge
+2026-12-27 11:10 | AIE 08 | run 3 re-freeze at 62481f2 | DONE | snapshot-4; draft record and JSON (local) | verified: PM 10 check mode -> 86ddae09, 0 connects; independent recompute equal | live read
+2026-12-27 11:14 | PM 10 | live model read | DONE | under the eval lock, removed | verified: runtime 0.40.26 = RUNTIME_VERSION; digest matches | freeze
+2026-12-27 11:25 | PM 10 | run 3 | DONE | ruling 270 freeze; 36 trials, exit 0 | verified: lock removed; snapshot clean | report
+2026-12-27 11:35 | PM 10 | reporter v2 on run 3 | DONE | ruling 271 attest; COMPLETE, G1-G7 hold | verified: exit 0 | analysis
+2026-12-27 13:05 | SE 12 | Codex landing branch | DONE | 257685b; PRs mntoyg #57, org #68 | verified: PM 10 tree ee58166c, gates 3712 passed, 0 connects; CI 5/5 | fast-forward
+2026-12-28 00:48 | PM 10 | fast-forward 62481f2..257685b | DONE | both remotes; 22 PRs merged | verified: ls-remote -> 257685b both | Codex tests
+2026-12-28 01:50 | SAE 06 | .scratch clean-up | DONE | 26 worktrees, 17 branches | verified: PM 10 counts 79->53, 98->81; kept items intact | owner list
+2026-12-28 02:20 | PM 10 | fast-forward 257685b..3788894 | DONE | Codex path-form tests; PRs mntoyg #58, org #69 merged | verified: hook gates 3720 passed on both pushes; ls-remote -> 3788894 both | register
