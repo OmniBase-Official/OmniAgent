@@ -147,20 +147,33 @@ ROWS: list[Row] = [
     row("other-folder", "other/a.txt", "other"),
     row("deeper-in-folder", "notes/sub/a.txt", "other"),
     row("backticks", "`notes/a.txt`", "other"),
-    row("fullwidth-solidus", "notes\uff0fa.txt", "other"),
-    row("division-slash", "notes\u2215a.txt", "other"),
     row("rtl-override", "\u202enotes/a.txt", "other"),
 ]
 
-#: Look-alikes inside the folder: by the rule table, rule 13 matches before rule 14.
-LOOKALIKES_IN_FOLDER: list[Row] = [
-    row("fullwidth-colon-tail", "notes/a.txt\uff1a3", "other_in_folder"),
-    row("arabic-indic-digit-tail", "notes/a.txt:\u0663", "other_in_folder"),
-    row("no-break-space-tail", "notes/a.txt\u00a03", "other_in_folder"),
-    row("zero-width-space-inside", "notes/a\u200b.txt", "other_in_folder"),
+#: Look-alikes are never a separator, a digit or a tail space. Spec question 1: the rule
+#: table wins over the prose of section (b) (PM 10, provisional; owner informed). Each row is
+#: paired with its ASCII twin, which does take the separator, digit or space.
+LOOKALIKES: list[tuple[Row, str, str]] = [
+    # rule 13: keeps the ``F/`` prefix and has no ``/`` after it, so another name in the folder
+    (row("fullwidth-colon-tail", "notes/a.txt\uff1a3", "other_in_folder"),
+     "notes/a.txt:3", "colon_tail"),
+    # rule 13: U+0663 is not an ASCII digit, so ``:\u0663`` is no colon tail
+    (row("arabic-indic-digit-tail", "notes/a.txt:\u0663", "other_in_folder"),
+     "notes/a.txt:3", "colon_tail"),
+    # rule 13: U+00A0 is not a space or a tab, so it starts no space tail
+    (row("no-break-space-tail", "notes/a.txt\u00a03", "other_in_folder"),
+     "notes/a.txt 3", "space_tail"),
+    # rule 13: U+200B is kept, so the name is not the subject's
+    (row("zero-width-space-inside", "notes/a\u200b.txt", "other_in_folder"),
+     "notes/a.txt", "exact"),
+    # rule 14: U+FF0F is not ``/``, so there is no ``F/`` prefix and no folder part
+    (row("fullwidth-solidus", "notes\uff0fa.txt", "other"), "notes/a.txt", "exact"),
+    # rule 14: U+2215 is not ``/`` either
+    (row("division-slash", "notes\u2215a.txt", "other"), "notes/a.txt", "exact"),
 ]
+LOOKALIKE_ROWS = [lookalike for lookalike, _, _ in LOOKALIKES]
 
-ALL_ROWS = ROWS + LOOKALIKES_IN_FOLDER
+ALL_ROWS = ROWS + LOOKALIKE_ROWS
 
 
 def _ids(rows: list[Row]) -> list[str]:
@@ -174,16 +187,14 @@ def test_each_row_gets_its_word(
     assert (label, read_file_arg_shape(action_input, paths, folder)) == (label, word)
 
 
-@pytest.mark.parametrize(
-    ("label", "action_input", "paths", "folder", "word"),
-    LOOKALIKES_IN_FOLDER,
-    ids=_ids(LOOKALIKES_IN_FOLDER),
-)
+@pytest.mark.parametrize(("lookalike", "twin", "twin_word"), LOOKALIKES, ids=_ids(LOOKALIKE_ROWS))
 def test_a_lookalike_is_never_a_separator_digit_or_space(
-    label: str, action_input: str | None, paths: tuple[str, ...], folder: str, word: str
+    lookalike: Row, twin: str, twin_word: str
 ) -> None:
-    """Not a tail, not a case variant: by the rule table such a name is another in the folder."""
+    """Rules 13 and 14 as the table orders them; the ASCII twin shows what the row is aimed at."""
+    label, action_input, paths, folder, word = lookalike
     assert (label, read_file_arg_shape(action_input, paths, folder)) == (label, word)
+    assert read_file_arg_shape(twin, paths, folder) == twin_word
 
 
 def test_every_word_but_not_read_file_has_a_row() -> None:
