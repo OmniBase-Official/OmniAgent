@@ -619,6 +619,41 @@ def test_e9_missing_qa_line_fails(repo: Repo) -> None:
     assert rules(failures(repo, text)) == ["E9"]
 
 
+def git_launches(repo: Repo, text: str, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many git processes one check of ``text`` starts."""
+    calls: list[str] = []
+    real = cre.Git.run
+
+    def counting(
+        self: cre.Git, *args: str, stdin: bytes = b"", ok: tuple[int, ...] = (0,)
+    ) -> bytes:
+        calls.append(args[0])
+        return real(self, *args, stdin=stdin, ok=ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cre.Git, "run", counting)
+        failures(repo, text)
+    return len(calls)
+
+
+def test_f6_git_launches_do_not_grow_with_distinct_bogus_citations(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def review(count: int) -> str:
+        return repo.good() + "".join(f"\nSee `pkg/bogus_{n}.py:1`.\n" for n in range(count))
+
+    assert git_launches(repo, review(40), monkeypatch) == git_launches(repo, review(5), monkeypatch)
+
+
+def test_f6_git_launches_do_not_grow_with_distinct_real_files(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = minimal(repo, "See `old.txt:1`.")
+    three = minimal(repo, "See `old.txt:1`, `tests/test_tools.py:2` and `pkg/tools.py:3`.")
+    assert failures(repo, three) == []
+    assert git_launches(repo, three, monkeypatch) == git_launches(repo, one, monkeypatch)
+
+
 # --------------------------------------------------------------------------- untrusted input
 
 

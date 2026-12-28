@@ -29,6 +29,7 @@ from pathlib import Path
 GIT = shutil.which("git")
 MAX_REVIEW_BYTES = 256 * 1024
 MAX_BLOB_BYTES = 4 * 1024 * 1024
+MAX_PREFETCH_BYTES = 64 * 1024 * 1024
 MAX_CORPUS_FILES = 200
 MAX_NAMES = 500
 MAX_PATH = 4096
@@ -247,6 +248,27 @@ class Git:
     def blob(self, sha: str) -> bytes:
         return self.run("cat-file", "blob", sha)
 
+    def blobs(self, shas: list[str]) -> dict[str, bytes]:
+        """Every blob in ``shas`` from one ``git cat-file --batch``."""
+        if not shas:
+            return {}
+        out = self.run("cat-file", "--batch", stdin="".join(sha + "\n" for sha in shas).encode())
+        found: dict[str, bytes] = {}
+        position = 0
+        try:
+            for _ in shas:
+                end = out.index(b"\n", position)
+                header = out[position:end].decode("ascii").split(" ")
+                position = end + 1
+                if len(header) != len(("sha", "type", "size")) or not header[2].isdigit():
+                    continue  # "<sha> missing": nothing follows the header
+                size = int(header[2])
+                found[header[0]] = out[position : position + size]
+                position += size + 1
+        except (ValueError, UnicodeDecodeError):
+            raise CheckError("git cat-file --batch gave malformed output") from None
+        return found
+
     def changed(self, base: str, head: str) -> list[str]:
         out = self.run("diff", "--name-only", "-z", "--no-renames", base, head)
         try:
@@ -446,11 +468,28 @@ class Checker:
         if version.kind != "blob" or version.size > MAX_BLOB_BYTES:
             return None
         if version.text is None:
-            data = self.git.blob(version.sha).decode("utf-8", "replace")
-            version.text = data.replace("\r\n", "\n").split("\n")
-            if version.text and version.text[-1] == "":
-                version.text.pop()
+            version.text = as_lines(self.git.blob(version.sha))
         return version.text
+
+    def prefetch(self, paths: Iterable[str]) -> None:
+        """Read the blobs of ``paths`` at both commits in one git call, up to MAX_PREFETCH_BYTES."""
+        wanted = list(dict.fromkeys(paths))
+        self.load(wanted)
+        pending: list[Version] = []
+        total = 0
+        for path in wanted:
+            for rev in self.revs:
+                version = self._versions[(rev, path)]
+                if version is None or version.kind != "blob" or version.text is not None:
+                    continue
+                if version.size > MAX_BLOB_BYTES or total + version.size > MAX_PREFETCH_BYTES:
+                    continue  # text() reads it later, one blob at a time, if it is needed
+                pending.append(version)
+                total += version.size
+        data = self.git.blobs(sorted({version.sha for version in pending}))
+        for version in pending:
+            if version.sha in data:
+                version.text = as_lines(data[version.sha])
 
     # -- E4
     def check_citation(self, number: int, path: str, start: int, end: int, raw: str) -> str | None:
@@ -511,6 +550,13 @@ class Checker:
             if text is not None and contains_in_order([line.strip() for line in text], chunks):
                 return True
         return False
+
+
+def as_lines(data: bytes) -> list[str]:
+    lines = data.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def diff_sides(body: list[str]) -> tuple[list[str], list[str]]:
@@ -586,7 +632,18 @@ def check(root: Path, rev_range: str | None, text: str, commit: str | None = Non
 
 def run_rules(checker: Checker, parsed: Parsed) -> None:
     git = checker.git
-    prose = parsed.prose
+    names = names_within_cap(parsed)
+    citations = [
+        (number, *cited) for number, line in parsed.prose.items() for cited in citations_on(line)
+    ]
+    cited = sorted({plain(c[1]) for c in citations if path_refusal(c[1]) is None})
+    named = sorted({plain(path) for path in names.paths if path_refusal(path) is None})
+    tested = sorted({plain(t[1]) for t in names.test_ids if path_refusal(t[1]) is None})
+    changed = git.changed(checker.base, checker.head)
+    # One batch-check answers every path the review or the range names, and one cat-file --batch
+    # reads every cited file, so the number of git processes does not grow with the review.
+    checker.load([*cited, *named, *changed])
+    checker.prefetch([*cited, *tested])
 
     # E2: line-start tags are the four of AGENTS.md section 4.
     for number, tag in parsed.unknown_tags:
@@ -594,13 +651,12 @@ def run_rules(checker: Checker, parsed: Parsed) -> None:
 
     # E4 for every citation; E3 for every finding that must cite.
     cited_paths: set[str] = set()
-    cited_lines: dict[int, int] = {}
-    for number, line in prose.items():
-        for path, start, end, raw in citations_on(line):
-            cited_lines[number] = cited_lines.get(number, 0) + 1
-            name = checker.check_citation(number, path, start, end, raw)
-            if name:
-                cited_paths.add(name)
+    cited_lines: set[int] = set()
+    for number, path, start, end, raw in citations:
+        cited_lines.add(number)
+        name = checker.check_citation(number, path, start, end, raw)
+        if name:
+            cited_paths.add(name)
     for finding in parsed.findings:
         if finding.tag != "QUESTION" and not any(n in cited_lines for n in finding.lines):
             checker.fail(
@@ -611,16 +667,17 @@ def run_rules(checker: Checker, parsed: Parsed) -> None:
             )
 
     # E10 then E5: every fence is closed; every quote fence is in the code.
-    changed = set(git.changed(checker.base, checker.head)) - cited_paths
-    corpus = [*sorted(cited_paths), *sorted(changed)][:MAX_CORPUS_FILES]
-    checker.load(corpus)
+    rest = set(changed) - cited_paths
+    corpus = [*sorted(cited_paths), *sorted(rest)][:MAX_CORPUS_FILES]
+    if any(fence.closed and fence.info not in NOT_QUOTES for fence in parsed.fences):
+        checker.prefetch(corpus)
     for fence in parsed.fences:
         if not fence.closed:
             checker.fail(fence.line, "E10", "code fence is never closed", fence.info)
         elif fence.info not in NOT_QUOTES:
             checker.check_quote(fence, corpus)
 
-    check_names(checker, parsed)
+    check_names(checker, names)
     check_claims(checker, parsed)
     check_qa(checker, parsed)
 
@@ -688,8 +745,8 @@ def shas_on(line: str) -> list[str]:
     return found
 
 
-def check_names(checker: Checker, parsed: Parsed) -> None:
-    """E1 and E6: SHAs, paths, branches, identifiers and test ids exist at the reviewed commits."""
+def names_within_cap(parsed: Parsed) -> Names:
+    """What the review names, or a CheckError when any list is longer than MAX_NAMES."""
     names = collect_names(parsed)
     counts = (
         ("SHAs", len(names.shas)),
@@ -701,6 +758,11 @@ def check_names(checker: Checker, parsed: Parsed) -> None:
         if count > MAX_NAMES:
             # Never judge a name that was not looked up: refuse the review instead of cutting it.
             raise CheckError(f"the review holds more than {MAX_NAMES} distinct {kind} to check")
+    return names
+
+
+def check_names(checker: Checker, names: Names) -> None:
+    """E1 and E6: SHAs, paths, branches, identifiers and test ids exist at the reviewed commits."""
     check_shas(checker, names.shas)
     check_paths(checker, names.paths)
     check_test_ids(checker, names.test_ids)
