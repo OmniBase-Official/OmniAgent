@@ -34,6 +34,7 @@ from tests.records_support import (
     Entropy,
     evaluation_line,
     evaluation_line_v1,
+    evaluation_line_v2,
     make_repo,
     plan,
     records_root,
@@ -96,7 +97,8 @@ def base_line(  # noqa: PLR0913 - the task's fields, its repeat and the schema v
         values["intermediate_ok"] = True
     if category == "abstention":
         values.update(primary_outcome="valid_abstention", abstained=True, answer_grounded=False)
-    return (evaluation_line_v1 if version == 1 else evaluation_line)(**values)
+    builders = {1: evaluation_line_v1, 2: evaluation_line_v2}
+    return builders.get(version, evaluation_line)(**values)
 
 
 def write_run(  # noqa: PLR0913 - one knob per thing a test changes
@@ -111,18 +113,21 @@ def write_run(  # noqa: PLR0913 - one knob per thing a test changes
 ) -> tuple[Path, Path, str]:
     """Write a 36-trial schema version 2 run through the real writer.
 
-    ``change`` edits or drops each line. Reporter v2 reads version 2 runs only.
+    ``change`` edits or drops each line. Reporter v2 reads version 2 runs only, so the writer,
+    which writes version 3 since ruling 272, is held at version 2.
     """
-    return _write_run(
-        tmp_path,
-        change=change,
-        plan_overrides=plan_overrides,
-        observer=observer,
-        withheld=withheld,
-        finish=finish,
-        finished=finished,
-        version=2,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_records, "SCHEMA_VERSION", 2)
+        return _write_run(
+            tmp_path,
+            change=change,
+            plan_overrides=plan_overrides,
+            observer=observer,
+            withheld=withheld,
+            finish=finish,
+            finished=finished,
+            version=2,
+        )
 
 
 def write_run_v1(tmp_path: Path) -> tuple[Path, Path, str]:
@@ -1016,7 +1021,9 @@ def test_the_v2_words_are_the_schemas_own() -> None:
         "policy_unknown_near",
         "policy_unknown_other",
     )
-    assert cr.SCHEMA_VERSION_READ == eval_records.SCHEMA_VERSION == 2
+    # Reporter v2 reads the run-3 schema; the writer moved to version 3 (ruling 272).
+    assert cr.SCHEMA_VERSION_READ == 2
+    assert eval_records.SCHEMA_VERSION == 3
 
 
 def test_the_outcome_table_has_a_tool_fault_column(tmp_path: Path) -> None:

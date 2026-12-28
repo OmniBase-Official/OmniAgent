@@ -1186,6 +1186,10 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "tools": safe_tools,
         "tool_status": tool_statuses,
         "tool_ending": tool_endings,
+        # Fail closed until the harness computes the word: ``other`` at each ``read_file``.
+        "read_file_arg_shape": [
+            "other" if name == "read_file" else "not_read_file" for name in safe_tools
+        ],
         "steps": observed.steps,
         "execution_status": observed.execution_status,
         "answer_grounded": observed.answer_grounded,

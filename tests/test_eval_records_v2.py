@@ -28,8 +28,8 @@ from tests.records_support import (
     START,
     Clock,
     Entropy,
-    evaluation_line,
     evaluation_line_v1,
+    evaluation_line_v2,
     make_repo,
     plan,
     records_root,
@@ -163,18 +163,20 @@ def _write_v1_run(recorder_class: type, repo: Path, *, started: object, entropy:
 
 
 def v2_run(repo: Path, *, entropy: int = 1) -> Path:
-    """A finished version 2 run written by today's writer."""
-    recorder = RunRecorder(
-        records_root(repo),
-        observer_kind="real",
-        repository=repo,
-        clock=Clock(),
-        entropy=Entropy(entropy),
-    )
-    recorder.begin(plan())
-    recorder.trial_started(task_id="task-a", variant="v1", repeat=1)
-    recorder.accepted(evaluation_line())
-    recorder.finish(stopped_on=None, started=1, completed=1, failed=0)
+    """A finished version 2 run written by today's writer held at version 2, as run 3 was."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eval_records, "SCHEMA_VERSION", 2)
+        recorder = RunRecorder(
+            records_root(repo),
+            observer_kind="real",
+            repository=repo,
+            clock=Clock(),
+            entropy=Entropy(entropy),
+        )
+        recorder.begin(plan())
+        recorder.trial_started(task_id="task-a", variant="v1", repeat=1)
+        recorder.accepted(evaluation_line_v2())
+        recorder.finish(stopped_on=None, started=1, completed=1, failed=0)
     assert recorder.run_directory is not None
     return recorder.run_directory
 
@@ -212,8 +214,9 @@ def append_raw(run: Path, line: dict[str, object]) -> None:
 
 
 def test_the_version_1_names_keep_their_version_1_values() -> None:
-    assert {1, 2} == SUPPORTED_SCHEMA_VERSIONS
-    assert eval_records.SCHEMA_VERSION == 2
+    # Version 3 (ruling 272) is written now; test_eval_records_v3.py holds its table.
+    assert {1, 2, 3} == SUPPORTED_SCHEMA_VERSIONS
+    assert eval_records.SCHEMA_VERSION == 3
     assert "tool_error" in EXECUTION_STATUSES
     assert "tool_fault" not in EXECUTION_STATUSES
     assert "tool_error" in STOP_REASONS
@@ -245,12 +248,12 @@ def test_the_ending_vocabulary_is_table_1_2_with_rule_bs_three_words() -> None:
 
 @pytest.mark.parametrize("word", sorted(TOOL_ENDINGS))
 def test_version_2_accepts_every_ending_word(word: str) -> None:
-    line = evaluation_line(tools=["read_file"], tool_status=["ok"], tool_ending=[word])
+    line = evaluation_line_v2(tools=["read_file"], tool_status=["ok"], tool_ending=[word])
     assert check_evaluation_trial(line, version=2) == line
 
 
 def test_version_2_accepts_tool_fault_as_a_status_and_a_stop_reason() -> None:
-    line = evaluation_line(
+    line = evaluation_line_v2(
         tool_status=["error"],
         tool_ending=["fault"],
         execution_status="tool_fault",
@@ -289,11 +292,11 @@ def test_version_2_accepts_tool_fault_as_a_status_and_a_stop_reason() -> None:
 )
 def test_version_2_refuses_any_other_ending(ending: object) -> None:
     with pytest.raises(RecordSchemaError):
-        check_evaluation_trial(evaluation_line(tool_ending=ending), version=2)
+        check_evaluation_trial(evaluation_line_v2(tool_ending=ending), version=2)
 
 
 def test_version_2_refuses_the_version_1_status_word() -> None:
-    line = evaluation_line(
+    line = evaluation_line_v2(
         tool_status=["error"],
         tool_ending=["fault"],
         execution_status="tool_error",
@@ -303,7 +306,7 @@ def test_version_2_refuses_the_version_1_status_word() -> None:
         check_evaluation_trial(line, version=2)
 
 
-def test_the_writer_writes_version_2_only(tmp_path: Path) -> None:
+def test_the_writer_held_at_version_2_writes_version_2(tmp_path: Path) -> None:
     run = v2_run(make_repo(tmp_path))
     manifest = json.loads((run / "manifest.json").read_text(encoding="ascii"))
     outcome = json.loads((run / "outcome.json").read_text(encoding="ascii"))
@@ -329,7 +332,7 @@ def test_the_writer_refuses_a_version_1_line(tmp_path: Path) -> None:
         recorder.finish(stopped_on="tool_error", started=0, completed=0, failed=0)
 
 
-@pytest.mark.parametrize("version", [0, 3, -1, True, 2.0, "2", None])
+@pytest.mark.parametrize("version", [0, 4, -1, True, 2.0, "2", None])
 def test_a_manifest_names_a_supported_version_as_an_exact_integer(
     tmp_path: Path, version: object
 ) -> None:
@@ -340,10 +343,10 @@ def test_a_manifest_names_a_supported_version_as_an_exact_integer(
         check_manifest(manifest)
 
 
-@pytest.mark.parametrize("version", [0, 3, True, "1"])
+@pytest.mark.parametrize("version", [0, 4, True, "1"])
 def test_a_check_against_an_unsupported_version_is_a_schema_error(version: object) -> None:
     with pytest.raises(RecordSchemaError):
-        check_evaluation_trial(evaluation_line(), version=version)  # type: ignore[arg-type]
+        check_evaluation_trial(evaluation_line_v2(), version=version)  # type: ignore[arg-type]
 
 
 # --------------------------------------------------------------------------- #
@@ -447,7 +450,7 @@ def test_a_version_2_line_without_tool_ending_is_refused_in_a_version_2_run(
 def test_a_line_with_tool_ending_is_refused_in_a_version_1_run(tmp_path: Path) -> None:
     run = v1_run_of_one_start(make_repo(tmp_path))
     assert read_run(run).manifest["schema_version"] == 1
-    append_raw(run, evaluation_line())
+    append_raw(run, evaluation_line_v2())
     with pytest.raises(RecordReadError):
         read_run(run)
 
@@ -490,7 +493,7 @@ def test_tool_error_is_refused_in_a_version_2_run(tmp_path: Path) -> None:
     run = v2_run(make_repo(tmp_path))
     append_raw(
         run,
-        evaluation_line(
+        evaluation_line_v2(
             repeat=2,
             tool_status=["error"],
             tool_ending=["fault"],
@@ -530,7 +533,7 @@ def test_each_stop_word_is_refused_in_the_other_versions_outcome() -> None:
 def test_a_version_1_manifest_with_version_2_lines_is_refused(tmp_path: Path) -> None:
     run = v1_run_of_one_start(make_repo(tmp_path))
     # Lines that each table alone accepts: a status both versions share, a word only v2 has.
-    append_raw(run, evaluation_line(repeat=2, tool_ending=["ok"]))
+    append_raw(run, evaluation_line_v2(repeat=2, tool_ending=["ok"]))
     with pytest.raises(RecordReadError):
         read_run(run)
 

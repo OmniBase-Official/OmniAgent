@@ -41,7 +41,7 @@ from grounding_cohort import (
     accepted_answer,
 )
 
-from tests.records_support import evaluation_line
+from tests.records_support import evaluation_line_v2
 
 OTHER = "policy_unknown_other"
 NEAR = "policy_unknown_near"
@@ -177,7 +177,7 @@ def test_the_v2_vocabulary_swaps_the_placeholder_for_the_three_words() -> None:
 
 
 def test_a_v2_record_with_the_placeholder_word_is_refused() -> None:
-    line = evaluation_line(
+    line = evaluation_line_v2(
         tools=["unknown"],
         tool_status=["error"],
         tool_ending=["policy_unknown_tool"],

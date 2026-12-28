@@ -337,6 +337,7 @@ def test_the_trial_record_carries_every_field_the_contract_lists(
         "tools": ["read_file"],
         "tool_status": ["ok"],
         "tool_ending": ["ok"],
+        "read_file_arg_shape": ["other"],
         "steps": 2,
         "execution_status": "completed",
         "answer_grounded": True,

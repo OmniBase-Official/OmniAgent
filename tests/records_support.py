@@ -125,7 +125,26 @@ def plan(**overrides: object) -> RunPlan:
 
 
 def evaluation_line(**overrides: object) -> dict[str, object]:
-    """A syntactically valid accepted-trial line of schema version 2 with invented values."""
+    """A syntactically valid accepted-trial line of schema version 3 with invented values.
+
+    Unless ``read_file_arg_shape`` is given, it is fitted to the final ``tools``: ``exact`` at
+    each ``read_file`` and ``not_read_file`` elsewhere, so only the field under test differs.
+    """
+    values = evaluation_line_v2()
+    values.update(overrides)
+    if "read_file_arg_shape" not in overrides:
+        values["read_file_arg_shape"] = fitted_arg_shapes(values["tools"])
+    return values
+
+
+def fitted_arg_shapes(tools: object) -> list[str]:
+    """One argument-shape word per tool: ``exact`` at ``read_file``, else ``not_read_file``."""
+    names = tools if type(tools) is list else []
+    return ["exact" if name == "read_file" else "not_read_file" for name in names]
+
+
+def evaluation_line_v2(**overrides: object) -> dict[str, object]:
+    """A syntactically valid accepted-trial line of schema version 2 (run 3)."""
     values = evaluation_line_v1(tool_ending=["ok"])
     values.update(overrides)
     return values

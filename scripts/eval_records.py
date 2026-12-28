@@ -43,10 +43,11 @@ from typing import Literal, Protocol
 
 PROJECT = Path(__file__).resolve().parent.parent
 
-#: The version every new run is written with. Version 1 is runs 1 and 2 (2026-12-25), read only.
-SCHEMA_VERSION = 2
+#: The version every new run is written with. Version 1 is runs 1 and 2 (2026-12-25) and
+#: version 2 is run 3 (2026-12-27); both are read only.
+SCHEMA_VERSION = 3
 #: The versions a reader accepts. Each run is read against its own manifest's version.
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3})
 #: How long a run is kept, counted from the second it started.
 RETENTION_DAYS = 90
 
@@ -146,6 +147,10 @@ EVALUATION_TRIAL_KEYS = frozenset(
 #: Schema version 2 adds one key: how each tool call ended, one word per call.
 EVALUATION_TRIAL_KEYS_V2 = EVALUATION_TRIAL_KEYS | {"tool_ending"}
 
+#: Schema version 3 adds one key: how each ``read_file`` argument relates to the paths its turn
+#: names, one word per call (contract amendment of 2026-12-28, PM ruling 272).
+EVALUATION_TRIAL_KEYS_V3 = EVALUATION_TRIAL_KEYS_V2 | {"read_file_arg_shape"}
+
 #: The closed words of ``tool_ending`` (schema version 2). The code path that ends a call picks
 #: the word; it is never derived from the observation text, except that an ``Error:`` with no
 #: word set is ``fault`` (fail closed). An unregistered name has one of rule B's three words
@@ -169,6 +174,28 @@ TOOL_ENDINGS = frozenset(
     }
 )
 
+#: The closed words of ``read_file_arg_shape`` (schema version 3). The harness computes one per
+#: call, lexically from the argument and the paths the turn names, never from the file system;
+#: the word is the whole record of the argument. ``not_read_file`` is exactly the calls whose
+#: tool is not ``read_file``. The amendment's rules 2 and 14 share ``other``, so 13 words.
+READ_FILE_ARG_SHAPES = frozenset(
+    {
+        "not_read_file",
+        "other",
+        "no_path",
+        "escape_or_hidden",
+        "exact",
+        "exact_but_case",
+        "colon_tail",
+        "space_tail",
+        "folder_dropped",
+        "dropped_with_tail",
+        "extra_prefix",
+        "subject_folder",
+        "other_in_folder",
+    }
+)
+
 
 @dataclass(frozen=True)
 class _SchemaTable:
@@ -182,6 +209,7 @@ class _SchemaTable:
 _SCHEMA_TABLES: dict[int, _SchemaTable] = {
     1: _SchemaTable(EXECUTION_STATUSES, STOP_REASONS, EVALUATION_TRIAL_KEYS),
     2: _SchemaTable(EXECUTION_STATUSES_V2, STOP_REASONS_V2, EVALUATION_TRIAL_KEYS_V2),
+    3: _SchemaTable(EXECUTION_STATUSES_V2, STOP_REASONS_V2, EVALUATION_TRIAL_KEYS_V3),
 }
 
 _MANIFEST_KEYS = frozenset(
@@ -689,6 +717,23 @@ def _check_tool_ending(line: Mapping[str, object]) -> None:
         raise _schema_error()
 
 
+def _check_read_file_arg_shape(line: Mapping[str, object]) -> None:
+    """Schema version 3: one closed word per call; ``not_read_file`` exactly off ``read_file``."""
+    shapes = line["read_file_arg_shape"]
+    tools = line["tools"]
+    if (
+        type(shapes) is not list
+        or type(tools) is not list
+        or len(shapes) != len(tools)
+        or any(type(word) is not str or word not in READ_FILE_ARG_SHAPES for word in shapes)
+        or any(
+            (word == "not_read_file") != (tool != "read_file")
+            for word, tool in zip(shapes, tools, strict=True)
+        )
+    ):
+        raise _schema_error()
+
+
 def check_evaluation_trial(value: object, *, version: int | None = None) -> dict[str, object]:
     """Return ``value`` if it is exactly an accepted trial of ``version``, else raise.
 
@@ -709,6 +754,8 @@ def check_evaluation_trial(value: object, *, version: int | None = None) -> dict
     _check_hash_list(line["answer_sha256"], 1, _MAX_ANSWER_HASHES)
     if "tool_ending" in table.trial_keys:
         _check_tool_ending(line)
+    if "read_file_arg_shape" in table.trial_keys:
+        _check_read_file_arg_shape(line)
     return line
 
 
