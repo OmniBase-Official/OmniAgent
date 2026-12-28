@@ -130,7 +130,10 @@ RUN_CLAIM = re.compile(
 EXIT_CLAIM = re.compile(
     r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
     r"|\bexit\s*[=:]\s*-?[0-9]+\b"
-    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b",
+    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
+    # the short forms, only after a test, suite or command noun in the same clause
+    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest|command|script|run|build|checker)\b"
+    r"[^.;,\n]{0,40}?\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b",
     re.IGNORECASE,
 )
 # A run word in a clause that holds one of these words proposes; it does not claim (E7).

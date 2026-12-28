@@ -683,6 +683,30 @@ def test_r2_labelled_sentences_in_one_unit_pass(repo: Repo, text: str) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+SHORT_EXITS = [
+    "pytest exits 0 on the tip.",
+    "The suite exit 0 everywhere.",
+    "pytest returned exit 0.",
+]
+
+
+@pytest.mark.parametrize("text", SHORT_EXITS)
+def test_r3_short_exit_status_after_a_suite_noun_is_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix: the checker should exit 2 with a bounded line.",
+        "Fix: exit 2 with a bounded line.",
+        "The checker must exit 2 with a bounded line.",
+    ],
+)
+def test_r3_exit_status_in_a_proposal_is_not_a_claim(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
     fix = "  Fix: make the tests fail with exit code 2.\n"
     text = repo.good().replace("see `pkg/tools.py`.\n", "see `pkg/tools.py`.\n" + fix)
