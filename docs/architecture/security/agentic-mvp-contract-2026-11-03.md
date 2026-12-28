@@ -109,10 +109,12 @@ For every trial, record only the metadata needed to reproduce and audit it:
 - fixture and protocol hashes;
 - model tag and digest, Ollama/runtime version, and endpoint classification (`loopback` only);
 - temperature, seed if supported, `max_steps`, timeout, retry policy, and task allowlist;
-- tool names, sanitized status/result categories, step count, and execution status;
+- tool names, sanitized status/result categories, step count, and execution status; and, for each `read_file` call, one closed word for how its path argument relates to the paths its turn names, computed lexically and in memory, never from the file system. The word is the whole record of the argument: the argument, any path, its length and any hash of it are never stored;
 - score and (if separately approved) final-answer text in a restricted synthetic-only artifact.
 
 Do not store full endpoint URLs, prompts, chain-of-thought, raw model replies, source contents, raw observations, raw errors, credentials, or user data. Artifacts must live outside operational logs, be append-only for the cohort, have an owner-approved retention/deletion period, and never be committed to the repository or fed to training.
+
+**Amendment record, 2026-12-28 (owner-approved; PM ruling 272).** The sixth bullet of the list above originally read: *"tool names, sanitized status/result categories, step count, and execution status;"*. Each `read_file` call now also records one word from a closed set, `read_file_arg_shape`, defined in [the proposed amendment](proposed-contract-amendment-read-file-arg-shape-2026-12-28.md). The word is computed lexically from the argument and the paths the turn names. It never reads, resolves or probes the file system. The argument, any path, its length and any hash of it are never stored. Records of this kind are schema version 3. Runs recorded before this amendment keep their own schema version and are reported with the reporter frozen for that version, run from their own snapshot trees; later runs are compared with them descriptively only. This relaxes nothing: the §2 table row on raw tool arguments is unchanged. Everything else in this section is unchanged. This amendment authorizes no probe, cohort, model run, commit or push.
 
 ### Run and stop rules
 

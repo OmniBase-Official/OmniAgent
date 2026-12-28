@@ -1,9 +1,9 @@
 # Proposed contract amendment: one closed word for the shape of each `read_file` argument
 
-**Status: PROPOSED. Not applied.** The owner approves, edits or declines. Nothing edits
-`agentic-mvp-contract-2026-11-03.md` until then, and nothing in the code changes until the owner has ruled. The owner
-answered "A" to drafting it in the SAE chair's chat on 2026-12-28. This draft authorizes no probe, cohort, model run,
-commit or push.
+**Status: APPLIED on 2026-12-28 (PM ruling 272).** The text of (a) is now in
+`agentic-mvp-contract-2026-11-03.md`, with its amendment record of 2026-12-28. The owner answered "A" to
+drafting it in the SAE chair's chat on 2026-12-28. This document authorizes no probe, cohort, model run, commit
+or push.
 
 **Owner's ruling (2026-12-28, PM ruling 272).** Approved in principle, with answer A to every question in (h). The contract text is not edited and no code changes until the owner applies the amendment.
 
