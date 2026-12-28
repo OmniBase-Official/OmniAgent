@@ -473,6 +473,41 @@ def test_e6_name_only_in_the_working_tree_fails(fresh: Repo) -> None:
     assert rules(failures(fresh, text)) == ["E6"]
 
 
+@pytest.mark.parametrize(
+    ("kind", "extra"),
+    [
+        ("SHAs", "See commit 0bad1dea5 and commit 0bad1dea6."),
+        ("paths", "Also `pkg/`, `old.txt` and `tests/test_tools.py`."),
+        ("names", "Also `ValueError` and `open`."),
+        ("test ids", " ".join(f"`tests/test_tools.py::{name}`" for name in "abcd")),
+    ],
+)
+def test_f2_too_many_names_is_a_usage_error_not_a_cut(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, kind: str, extra: str
+) -> None:
+    monkeypatch.setattr(cre, "MAX_NAMES", 3)
+    with pytest.raises(cre.CheckError, match=f"more than 3 distinct {kind}"):
+        failures(repo, repo.good() + f"\n{extra}\n")
+
+
+def test_f2_names_at_the_cap_are_all_checked(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cre, "MAX_NAMES", 3)
+    assert rules(failures(repo, repo.good() + "\nAlso `fabricated_name`.\n")) == ["E6"]
+
+
+def test_f2_cli_exits_2_with_a_bounded_line(repo: Repo, tmp_path: Path) -> None:
+    many = "".join(f"`name_{n}` " for n in range(cre.MAX_NAMES + 1))
+    review = tmp_path / "review.md"
+    review.write_text(repo.good() + f"\n{many}\n", encoding="utf-8")
+    done = run_cli(repo, review, "--range", repo.span)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr.strip() == (
+        f"check_review_evidence: the review holds more than {cre.MAX_NAMES} distinct names to check"
+    )
+
+
 # --------------------------------------------------------------------------- E7 run claims
 
 

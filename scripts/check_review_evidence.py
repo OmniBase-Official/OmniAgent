@@ -649,6 +649,16 @@ def collect_names(parsed: Parsed) -> Names:
 def check_names(checker: Checker, parsed: Parsed) -> None:
     """E1 and E6: SHAs, paths, branches, identifiers and test ids exist at the reviewed commits."""
     names = collect_names(parsed)
+    counts = (
+        ("SHAs", len(names.shas)),
+        ("paths", len(names.paths)),
+        ("names", len(names.words)),
+        ("test ids", len({(path, name) for _, path, name, _ in names.test_ids})),
+    )
+    for kind, count in counts:
+        if count > MAX_NAMES:
+            # Never judge a name that was not looked up: refuse the review instead of cutting it.
+            raise CheckError(f"the review holds more than {MAX_NAMES} distinct {kind} to check")
     check_shas(checker, names.shas)
     check_paths(checker, names.paths)
     check_test_ids(checker, names.test_ids)
@@ -657,7 +667,7 @@ def check_names(checker: Checker, parsed: Parsed) -> None:
 
 def check_shas(checker: Checker, shas: dict[str, int]) -> None:
     git = checker.git
-    answers = git.batch_check(list(shas)[:MAX_NAMES])
+    answers = git.batch_check(shas)
     revs = [checker.head, checker.base] if checker.base_is_commit else [checker.head]
     history = git.history(revs)
     named_head = False
@@ -676,7 +686,7 @@ def check_shas(checker: Checker, shas: dict[str, int]) -> None:
 
 def check_paths(checker: Checker, paths: dict[str, tuple[int, str]]) -> None:
     refs = checker.git.refs()
-    for raw, (number, span) in list(paths.items())[:MAX_NAMES]:
+    for raw, (number, span) in paths.items():
         refused = path_refusal(raw)
         if refused:
             checker.fail(number, "E6", f"path form refused ({refused})", span)
@@ -690,7 +700,7 @@ def check_paths(checker: Checker, paths: dict[str, tuple[int, str]]) -> None:
 
 
 def check_test_ids(checker: Checker, test_ids: list[tuple[int, str, str, str]]) -> None:
-    for number, path, name, span in test_ids[:MAX_NAMES]:
+    for number, path, name, span in test_ids:
         if path_refusal(path) or not WORD.match(name):
             continue  # check_paths reports the path; a malformed name cannot be in the file
         pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
@@ -702,7 +712,7 @@ def check_test_ids(checker: Checker, test_ids: list[tuple[int, str, str, str]]) 
 
 
 def check_words(checker: Checker, words: dict[str, tuple[int, str]]) -> None:
-    wanted = set(list(words)[:MAX_NAMES])
+    wanted = set(words)
     present: set[str] = set()
     for rev in checker.revs:
         present |= checker.git.words(rev, wanted)
