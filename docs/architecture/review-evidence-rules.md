@@ -1,0 +1,78 @@
+# Review evidence rules
+
+**Status:** proposed by SAE 07 on 2026-12-28 at the owner's request ("a rule set and a script that
+checks the evidence in an AI code review against the real git diff"). The owner chose this folder
+(Q1 = A) and OmniAgent only (Q2 = A). It is not wired into a hook or CI: running it is advice until
+someone wires it in (see "What it does not prove").
+
+These rules add to [`AGENTS.md`](../../AGENTS.md) section 4 (the review standard and its four
+severity tags) and section 8 (the four evidence labels and the `QA:` line). They do not restate
+them. Each rule below is **enforced** by `scripts/check_review_evidence.py` or marked **advice
+only**.
+
+```
+python scripts/check_review_evidence.py REVIEW.md --range BASE..HEAD [--root PATH]
+python scripts/check_review_evidence.py REVIEW.md --commit SHA      # SHA against its first parent
+```
+
+Exit 0: every enforced rule holds. Exit 1: one line per failed claim, `line N: E<k> <why>:
+"<snippet>"`, cut at 50 lines, each line at most about 200 characters, ASCII only, control and
+format characters shown as `?`. Exit 2: a usage, input or git error (the review is over 256 KiB,
+not UTF-8, unreadable, or the range does not name two commits).
+
+The checker reads git objects at BASE and HEAD only (`git cat-file`, `git grep` on a commit,
+`git rev-list`), never the work tree, and runs git with every `GIT_*` variable removed. It has no
+network and no model, and it never executes or evaluates review text. It prints no file content.
+
+## How to write a review the checker can read
+
+- A **finding** is a line that starts (after an optional list marker) with `[BLOCKER]`, `[MAJOR]`,
+  `[MINOR]` or `[QUESTION]`. It runs until the next finding, a heading, the `QA:` line, or a blank
+  line followed by a line indented no deeper than the tag.
+- A **citation** is `path:line` or `path:start-end` (an optional `:column` is ignored), written as
+  a whole inline code span (`` `tools.py:42` ``) or as a bare word that looks like a path (it holds
+  a `/` or a known extension such as `.py`, `.md`, `.toml`). Paths are repository-relative with
+  `/`.
+- Quote code from the diff in a **fenced block**. A fence whose info word is `suggestion` holds
+  proposed code; `console`, `output`, `text`, `log`, `shell`, `sh`, `bash`, `powershell`, `pwsh`,
+  `ps1` or `cmd` hold command output. Neither kind is checked as a quote. A line that is only `...`
+  marks an elision. In a `diff` block, `-` lines are matched against BASE and `+` lines against HEAD.
+- Write a SHA with at least one digit and one letter (a 12-character prefix almost always has
+  both). Put file paths, branch names, functions and test ids in inline code spans; an inline span
+  with a space in it is read as prose or a command, never as a name.
+
+## The rules
+
+| Id | Rule | Enforced? |
+| --- | --- | --- |
+| E1 | The review names the HEAD commit it reviewed, as a SHA or a prefix of one. | Enforced |
+| E2 | A bracketed capital word at the start of a line is one of the four section 4 tags; `[HIGH]`, `[NIT]`, `[CRITICAL]` and the like fail. | Enforced |
+| E3 | Every `[BLOCKER]`, `[MAJOR]` and `[MINOR]` finding carries at least one citation. `[QUESTION]` may carry none. | Enforced |
+| E4 | Every citation anywhere in the review names a file at HEAD or BASE, and its lines exist in that file at HEAD or at BASE (a line the diff removed is at BASE). `..` and `.` segments, absolute paths, drive letters, UNC paths, backslashes and colons in the path are refused before git is asked. | Enforced |
+| E5 | Every fenced block that is not a `suggestion` or an output block appears line by line (indentation and trailing spaces ignored, `...` lines skipped, in order) in one file at HEAD or BASE, taken from the files the range changes and the files the review cites. | Enforced |
+| E6 | Every SHA resolves to exactly one object, and a commit is in the history of HEAD or BASE. Every path in an inline span is a file or directory at HEAD or BASE, or a branch or tag. Every identifier in an inline span (`name`, `name()`, `mod.name`) occurs as a whole word in the tree at HEAD or BASE. A test id `path::name` names a test that occurs in that file. | Enforced |
+| E7 | A line that claims a run result (`ran`, `re-ran`, `executed`, tests or a gate that pass, fail, are green, red or clean, `exit code N`, `N passed`, `N failed`) carries one of the four section 8 labels. A `MEASURED` or `RECORDED` line carries a `command` in an inline span and its output: text after `->` (or an arrow) on the same line, or an output fence on the next non-blank line. | Enforced |
+| E8 | No other evidence label is used: `VERIFIED`, `CONFIRMED`, `PROVEN`, `TESTED`, `VALIDATED`, `CHECKED` fail. | Enforced |
+| E9 | The review has a `QA: <n> findings (C/H/M/L) - <n> reproduced` line; the last one counts. `n` is the number of BLOCKER, MAJOR and MINOR findings, `C + H` the BLOCKERs, `M` the MAJORs, `L` the MINORs, and `reproduced` is at most `n`. | Enforced |
+| E10 | Every code fence is closed, so an open fence cannot hide the rest of the review from E1 to E9. | Enforced |
+| A1 | A finding states the impact and a concrete fix; a security finding names the actor (section 4). | Advice only |
+| A2 | The severity is honest. The checker counts tags; it cannot judge them. | Advice only |
+| A3 | A `MEASURED` result is true. The checker sees that a command and its output are written down; only re-running the command shows that the output is real. A second reader re-runs it. | Advice only |
+| A4 | Code quoted in an inline span with spaces is in the diff. Quote more than a name in a fenced block, where E5 checks it. | Advice only |
+| A5 | The finding is correct. Every citation can exist and the reasoning can still be wrong. | Advice only |
+
+## What it does not prove
+
+- It proves that cited lines, quoted code and named things **exist** at the reviewed commits. It
+  does not prove that a finding is right, that a severity is honest or that a measured output is
+  real (A2, A3, A5).
+- It reads only what it can parse. A path in prose without a span or an extension, a SHA that is
+  all digits or all letters, a run claim worded outside the E7 list, and a quote in a `text` or
+  `suggestion` fence are not checked.
+- An identifier that occurs anywhere in the tree passes E6, even when the review puts it in the
+  wrong file. Only a test id ties a name to one file.
+- E5 searches at most 200 files, each at most 4 MiB, and only the files the range changes or the
+  review cites; a quote from any other file fails.
+- File paths with spaces cannot be cited.
+- It is not run by any hook or CI job, so it enforces nothing until someone runs it. The Codex
+  review bot's PR comments can be checked by saving one as a file and running the script on it.

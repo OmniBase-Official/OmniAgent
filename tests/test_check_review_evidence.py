@@ -1,0 +1,607 @@
+"""scripts/check_review_evidence.py fails a code review that cites what the reviewed diff lacks.
+
+The rules are in docs/architecture/review-evidence-rules.md (E1 to E10). Each rule has a test that
+passes and a test that fails. Every repository is a throwaway under pytest's temporary directory,
+built with ``GIT_*`` scrubbed (a git hook exports ``GIT_DIR``); commits take their identity from
+``-c`` on the command line, never from a config file. Non-ASCII text is built from code points so
+this source stays ASCII.
+
+Static: local git only, no network, no model.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import check_review_evidence as cre
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check_review_evidence.py"
+GIT = shutil.which("git")
+IDENTITY = ("-c", "user.name=review-test", "-c", "user.email=review-test@invalid")
+
+BASE_TOOLS = '''"""Tools."""
+
+
+def read_file(path):
+    return open(path).read()
+
+
+def list_dir(path):
+    return []
+'''
+
+HEAD_TOOLS = '''"""Tools."""
+
+
+def read_file(path):
+    if ".." in path:
+        raise ValueError("refused")
+    return open(path).read()
+
+
+def list_dir(path):
+    return []
+'''
+
+HEAD_TEST = """def test_read_file_refuses_dotdot():
+    assert True
+"""
+
+GOOD = """# Review of {head}
+
+Against base {base}.
+
+- [MAJOR] `pkg/tools.py:5` checks the path by substring. `read_file` reads it:
+  ```python
+  if ".." in path:
+      raise ValueError("refused")
+  ```
+  Fix:
+  ```suggestion
+  return sandbox.read(path)
+  ```
+- [MINOR] `tests/test_tools.py:1-2` covers only one form; see `pkg/tools.py`.
+- [QUESTION] Is `list_dir` meant to stay a stub?
+
+MEASURED: `python -m pytest -q` -> 3 passed
+UNVERIFIED: the gates pass on Linux.
+
+QA: 2 findings (0/0/1/1) - 0 reproduced - not tested: Linux
+"""
+
+
+def clean_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def git(root: Path, *args: str) -> str:
+    assert GIT is not None, "git is required for this test and was not found on PATH"
+    done = subprocess.run(  # noqa: S603 - controlled argv; shell=False
+        [GIT, "-C", str(root), *IDENTITY, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=clean_env(),
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 0, f"git {args[0]} failed: {done.returncode}"
+    return done.stdout.strip()
+
+
+def write(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class Repo:
+    root: Path
+    base: str
+    head: str
+
+    @property
+    def span(self) -> str:
+        return f"{self.base}..{self.head}"
+
+    def good(self) -> str:
+        # Full SHAs: a short prefix can be all digits, which E1 and E6 do not read as a SHA.
+        return GOOD.format(head=self.head, base=self.base)
+
+
+def build_repo(root: Path) -> Repo:
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "core.autocrlf", "false")
+    write(root, "pkg/tools.py", BASE_TOOLS)
+    write(root, "old.txt", "gone\nsoon\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    base = git(root, "rev-parse", "HEAD")
+    write(root, "pkg/tools.py", HEAD_TOOLS)
+    write(root, "tests/test_tools.py", HEAD_TEST)
+    (root / "old.txt").unlink()
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "head")
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "branch", "side/branch", base)
+    return Repo(root, base, head)
+
+
+@pytest.fixture(scope="module")
+def repo(tmp_path_factory: pytest.TempPathFactory) -> Repo:
+    """One repository for every test that only reads it (git calls are slow on Windows)."""
+    return build_repo(tmp_path_factory.mktemp("shared") / "repo")
+
+
+@pytest.fixture
+def fresh(tmp_path: Path) -> Repo:
+    """A repository of its own, for a test that writes to the work tree or adds a commit."""
+    return build_repo(tmp_path / "repo")
+
+
+def failures(repo: Repo, text: str) -> list[cre.Failure]:
+    return cre.check(repo.root, repo.span, text)
+
+
+def rules(found: list[cre.Failure]) -> list[str]:
+    return sorted({failure.rule for failure in found})
+
+
+def run_cli(
+    repo: Repo, review: Path, *extra: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - controlled argv; shell=False
+        [sys.executable, "-I", str(SCRIPT), str(review), "--root", str(repo.root), *extra],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**(env or clean_env()), "PYTHONIOENCODING": "utf-8"},
+        check=False,
+        timeout=120,
+    )
+
+
+# --------------------------------------------------------------------------- the good review
+
+
+def test_the_good_review_passes_every_rule(repo: Repo) -> None:
+    assert failures(repo, repo.good()) == []
+
+
+def test_cli_passes_the_good_review_with_exit_0(repo: Repo, tmp_path: Path) -> None:
+    review = tmp_path / "review.md"
+    review.write_text(repo.good(), encoding="utf-8")
+    done = run_cli(repo, review, "--range", repo.span)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+def test_cli_ignores_a_poisoned_git_dir(repo: Repo, tmp_path: Path) -> None:
+    review = tmp_path / "review.md"
+    review.write_text(repo.good(), encoding="utf-8")
+    poisoned = {**clean_env(), "GIT_DIR": str(tmp_path / "nowhere"), "GIT_WORK_TREE": "/"}
+    done = run_cli(repo, review, "--range", repo.span, env=poisoned)
+    assert (done.returncode, done.stdout) == (0, "")
+
+
+def test_cli_single_commit_form_reviews_its_parent_diff(repo: Repo, tmp_path: Path) -> None:
+    review = tmp_path / "review.md"
+    review.write_text(repo.good(), encoding="utf-8")
+    done = run_cli(repo, review, "--commit", repo.head)
+    assert (done.returncode, done.stdout) == (0, "")
+
+
+# --------------------------------------------------------------------------- E1 head named
+
+
+def test_e1_review_that_never_names_the_head_fails(repo: Repo) -> None:
+    text = repo.good().replace(f"Review of {repo.head}", "Review")
+    assert rules(failures(repo, text)) == ["E1"]
+
+
+# --------------------------------------------------------------------------- E2 severity tags
+
+
+@pytest.mark.parametrize("tag", ["HIGH", "CRITICAL", "NIT", "BLOCKING"])
+def test_e2_tag_outside_the_four_fails(repo: Repo, tag: str) -> None:
+    text = repo.good().replace("- [QUESTION]", f"- [{tag}]")
+    assert rules(failures(repo, text)) == ["E2"]
+
+
+def test_e2_markdown_link_and_checkbox_are_not_tags(repo: Repo) -> None:
+    text = repo.good() + "\n[NOTE](https://example.invalid) and\n- [ ] todo\n- [x] done\n"
+    assert failures(repo, text) == []
+
+
+# --------------------------------------------------------------------------- E3 finding cites
+
+
+def test_e3_finding_without_a_citation_fails(repo: Repo) -> None:
+    text = repo.good().replace("`tests/test_tools.py:1-2` covers", "the test covers")
+    assert rules(failures(repo, text)) == ["E3"]
+
+
+def test_e3_citation_after_the_finding_ends_does_not_count(repo: Repo) -> None:
+    text = (
+        repo.good()
+        .replace("- [QUESTION] Is `list_dir` meant to stay a stub?\n", "")
+        .replace("`tests/test_tools.py:1-2` covers", "the test covers")
+        .replace("on Linux.", "on Linux; see `tests/test_tools.py:1`.")
+    )
+    assert rules(failures(repo, text)) == ["E3"]
+
+
+def test_e3_fullwidth_digit_is_not_a_citation(repo: Repo) -> None:
+    text = repo.good().replace("`tests/test_tools.py:1-2`", "`tests/test_tools.py:\uff11`")
+    assert "E3" in rules(failures(repo, text))
+
+
+# --------------------------------------------------------------------------- E4 cited lines
+
+
+@pytest.mark.parametrize(
+    ("citation", "reason"),
+    [
+        ("pkg/tools.py:12", "past the end"),
+        ("pkg/tools.py:0", "line 0"),
+        ("pkg/tools.py:9-3", "ends before"),
+        ("pkg/nope.py:1", "no such file"),
+        ("pkg:1", "not a file"),
+    ],
+)
+def test_e4_citation_that_does_not_exist_fails(repo: Repo, citation: str, reason: str) -> None:
+    text = repo.good().replace("`pkg/tools.py:5`", f"`{citation}`")
+    found = failures(repo, text)
+    assert rules(found) == ["E4"]
+    assert reason in found[0].message
+
+
+def test_e4_last_line_of_the_file_passes(repo: Repo) -> None:
+    text = repo.good().replace("`pkg/tools.py:5`", "`pkg/tools.py:11`")
+    assert failures(repo, text) == []
+
+
+def test_e4_file_deleted_by_the_diff_is_cited_at_the_base(repo: Repo) -> None:
+    assert failures(repo, repo.good().replace("`pkg/tools.py:5`", "`old.txt:2`")) == []
+    assert rules(failures(repo, repo.good().replace("`pkg/tools.py:5`", "`old.txt:3`"))) == ["E4"]
+
+
+def test_e4_bare_citation_outside_backticks_is_checked(repo: Repo) -> None:
+    text = repo.good().replace("`pkg/tools.py:5` checks", "pkg/tools.py:99 checks")
+    assert rules(failures(repo, text)) == ["E4"]
+
+
+def test_e4_host_and_port_are_not_citations(repo: Repo) -> None:
+    text = repo.good() + "\nThe model listens on 127.0.0.1:11434 and localhost:11434.\n"
+    assert failures(repo, text) == []
+
+
+def test_e4_working_tree_is_never_read(fresh: Repo) -> None:
+    write(fresh.root, "extra.py", "a\nb\nc\n")
+    write(fresh.root, "pkg/tools.py", HEAD_TOOLS + "\n" * 30)
+    for citation in ("extra.py:1", "pkg/tools.py:30"):
+        text = fresh.good().replace("`pkg/tools.py:5`", f"`{citation}`")
+        assert rules(failures(fresh, text)) == ["E4"], citation
+
+
+REFUSED = [
+    ("../pkg/tools.py", "dot or empty segment"),
+    ("pkg/../pkg/tools.py", "dot or empty segment"),
+    ("pkg/./tools.py", "dot or empty segment"),
+    ("pkg//tools.py", "dot or empty segment"),
+    ("/pkg/tools.py", "absolute"),
+    ("//server/share/tools.py", "absolute"),
+    ("C:/pkg/tools.py", "drive letter"),
+    ("c:pkg/tools.py", "drive letter"),
+    ("C:\\pkg\\tools.py", "backslash"),
+    ("\\\\server\\share\\tools.py", "backslash"),
+    ("pkg\\tools.py", "backslash"),
+    ("pkg/a:b.py", "colon"),
+    ("pkg/a\x00b.py", "unprintable"),
+    ("pkg/tools\u200b.py", "unprintable"),
+]
+
+
+@pytest.mark.parametrize(("path", "reason"), REFUSED)
+def test_e4_refused_path_forms(repo: Repo, path: str, reason: str) -> None:
+    text = repo.good().replace("`pkg/tools.py:5`", f"`{path}:5`")
+    found = failures(repo, text)
+    assert rules(found) == ["E4"]
+    assert found[0].message == f"path form refused ({reason})"
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [*REFUSED, ("", "empty"), ("a/" * 3000, "too long"), ("./", "dot or empty segment")],
+)
+def test_path_refusal_names_every_rejected_form(path: str, reason: str) -> None:
+    assert cre.path_refusal(path) == reason
+
+
+@pytest.mark.parametrize("path", ["pkg/tools.py", "./pkg/tools.py", ".gitignore", "a/b/"])
+def test_path_refusal_accepts_plain_relative_paths(path: str) -> None:
+    assert cre.path_refusal(path) is None
+
+
+# --------------------------------------------------------------------------- E5 quoted code
+
+
+def test_e5_quote_not_in_the_code_fails(repo: Repo) -> None:
+    text = repo.good().replace('raise ValueError("refused")', 'raise ValueError("denied")')
+    assert rules(failures(repo, text)) == ["E5"]
+
+
+def test_e5_quote_from_the_working_tree_only_fails(fresh: Repo) -> None:
+    write(fresh.root, "pkg/tools.py", HEAD_TOOLS.replace("refused", "denied"))
+    text = fresh.good().replace('raise ValueError("refused")', 'raise ValueError("denied")')
+    assert rules(failures(fresh, text)) == ["E5"]
+
+
+def test_e5_quote_with_an_elision_passes_and_wrong_order_fails(repo: Repo) -> None:
+    quote = '  if ".." in path:\n      raise ValueError("refused")\n'
+    elided = '  def read_file(path):\n  ...\n  return open(path).read()\n'
+    assert failures(repo, repo.good().replace(quote, elided)) == []
+    swapped = '  return open(path).read()\n  ...\n  def read_file(path):\n'
+    assert rules(failures(repo, repo.good().replace(quote, swapped))) == ["E5"]
+
+
+def test_e5_diff_quote_is_matched_side_by_side(repo: Repo) -> None:
+    good = '  ```diff\n   def read_file(path):\n  +    if ".." in path:\n  ```\n'
+    bad = '  ```diff\n   def read_file(path):\n  -    if ".." in path:\n  ```\n'
+    block = '  ```python\n  if ".." in path:\n      raise ValueError("refused")\n  ```\n'
+    assert failures(repo, repo.good().replace(block, good)) == []
+    assert rules(failures(repo, repo.good().replace(block, bad))) == ["E5"]
+
+
+def test_e5_cited_files_come_first_when_the_corpus_is_cut(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cre, "MAX_CORPUS_FILES", 1)
+    block = '  ```python\n  if ".." in path:\n      raise ValueError("refused")\n  ```\n'
+    quote = "  ```python\n  def test_read_file_refuses_dotdot():\n  ```\n"
+    text = repo.good().replace(block, quote).replace("`pkg/tools.py:5`", "`tests/test_tools.py:1`")
+    assert failures(repo, text) == []
+
+
+def test_e5_suggestion_and_output_blocks_are_not_quotes(repo: Repo) -> None:
+    extra = "\n```console\nnot in any file\n```\n\n```suggestion\nalso new code\n```\n"
+    assert failures(repo, repo.good() + extra) == []
+
+
+def test_e10_unclosed_fence_fails(repo: Repo) -> None:
+    text = repo.good() + "\n```console\nhides the rest\n- [MAJOR] nothing cited\n"
+    assert "E10" in rules(failures(repo, text))
+
+
+# --------------------------------------------------------------------------- E6 names
+
+
+def test_e6_unknown_sha_fails(repo: Repo) -> None:
+    text = repo.good() + "\nSee commit 0bad1dea5.\n"
+    assert rules(failures(repo, text)) == ["E6"]
+
+
+def test_e6_commit_outside_the_reviewed_history_fails(fresh: Repo) -> None:
+    write(fresh.root, "side.txt", "x\n")
+    git(fresh.root, "checkout", "-q", "side/branch")
+    git(fresh.root, "add", "side.txt")
+    git(fresh.root, "commit", "-q", "-m", "side")
+    side = git(fresh.root, "rev-parse", "HEAD")
+    assert rules(failures(fresh, fresh.good() + f"\nAs in {side}.\n")) == ["E6"]
+    assert failures(fresh, fresh.good() + f"\nThe base {fresh.base} is fine.\n") == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["read_files", "pkg/nope.py", "tests/test_tools.py::test_nope", "sandbox.read", "nope/branch"],
+)
+def test_e6_name_absent_at_the_reviewed_commit_fails(repo: Repo, name: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\nAlso `{name}`.\n")) == ["E6"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "read_file()",
+        "pkg/tools.py",
+        "old.txt",
+        "pkg/",
+        "tests/test_tools.py::test_read_file_refuses_dotdot",
+        "side/branch",
+        "ValueError",
+    ],
+)
+def test_e6_name_present_at_the_reviewed_commit_passes(repo: Repo, name: str) -> None:
+    assert failures(repo, repo.good() + f"\nAlso `{name}`.\n") == []
+
+
+def test_e6_name_only_in_the_working_tree_fails(fresh: Repo) -> None:
+    write(fresh.root, "pkg/tools.py", HEAD_TOOLS + "\ndef working_tree_only():\n    pass\n")
+    text = fresh.good() + "\nAlso `working_tree_only`.\n"
+    assert rules(failures(fresh, text)) == ["E6"]
+
+
+# --------------------------------------------------------------------------- E7 run claims
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "I ran the suite and it is fine.",
+        "All tests pass now.",
+        "pytest exit code 0.",
+        "512 passed in the full run.",
+    ],
+)
+def test_e7_run_claim_without_a_label_fails(repo: Repo, line: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{line}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "MEASURED: the suite is green.",
+        "MEASURED: `python -m pytest` and it was fine.",
+        "RECORDED: `python -m pytest` ran yesterday ->",
+    ],
+)
+def test_e7_measured_without_command_and_output_fails(repo: Repo, line: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{line}\n")) == ["E7"]
+
+
+def test_e7_measured_with_an_output_block_passes(repo: Repo) -> None:
+    extra = "\nMEASURED: `python -m ruff check .`\n\n```console\nAll checks passed!\n```\n"
+    assert failures(repo, repo.good() + extra) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "REPORTED: SE 12 says all tests pass.",
+        "UNVERIFIED: I did not run the suite; ran nothing.",
+    ],
+)
+def test_e7_reported_or_unverified_claim_needs_no_output(repo: Repo, line: str) -> None:
+    assert failures(repo, repo.good() + f"\n{line}\n") == []
+
+
+# --------------------------------------------------------------------------- E8 labels
+
+
+@pytest.mark.parametrize("label", ["VERIFIED", "CONFIRMED", "PROVEN", "TESTED"])
+def test_e8_label_outside_the_four_fails(repo: Repo, label: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{label}: the docs match.\n")) == ["E8"]
+
+
+# --------------------------------------------------------------------------- E9 QA line
+
+
+@pytest.mark.parametrize(
+    "qa",
+    [
+        "QA: 3 findings (0/0/1/1) - 0 reproduced - not tested: Linux",
+        "QA: 2 findings (1/0/1/1) - 0 reproduced - not tested: Linux",
+        "QA: 2 findings (0/0/0/1) - 0 reproduced - not tested: Linux",
+        "QA: 2 findings (0/0/1/0) - 0 reproduced - not tested: Linux",
+        "QA: 2 findings (0/0/1/1) - 5 reproduced - not tested: Linux",
+        "QA: two findings",
+    ],
+)
+def test_e9_qa_line_that_does_not_match_the_findings_fails(repo: Repo, qa: str) -> None:
+    text = repo.good().replace(
+        "QA: 2 findings (0/0/1/1) - 0 reproduced - not tested: Linux", qa
+    )
+    assert rules(failures(repo, text)) == ["E9"]
+
+
+def test_e9_blocker_counts_as_critical_or_high(repo: Repo) -> None:
+    text = repo.good().replace("- [MAJOR]", "- [BLOCKER]")
+    for qa in ("(1/0/0/1)", "(0/1/0/1)"):
+        assert failures(repo, text.replace("(0/0/1/1)", qa)) == [], qa
+
+
+def test_e9_missing_qa_line_fails(repo: Repo) -> None:
+    text = repo.good().replace("QA: 2 findings (0/0/1/1) - 0 reproduced - not tested: Linux", "")
+    assert rules(failures(repo, text)) == ["E9"]
+
+
+# --------------------------------------------------------------------------- untrusted input
+
+
+def test_empty_review_fails_e1_and_e9(repo: Repo) -> None:
+    assert rules(failures(repo, "")) == ["E1", "E9"]
+
+
+def test_crlf_review_passes(repo: Repo) -> None:
+    assert failures(repo, repo.good().replace("\n", "\r\n")) == []
+
+
+def test_bom_and_lone_cr_review_passes(repo: Repo) -> None:
+    assert failures(repo, "\ufeff" + repo.good().replace("\n", "\r")) == []
+
+
+def test_huge_review_is_refused_with_exit_2(repo: Repo, tmp_path: Path) -> None:
+    review = tmp_path / "review.md"
+    review.write_bytes(repo.good().encode() + b"x" * cre.MAX_REVIEW_BYTES)
+    done = run_cli(repo, review, "--range", repo.span)
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert "larger than" in done.stderr
+
+
+def test_invalid_utf8_review_is_refused_with_exit_2(repo: Repo, tmp_path: Path) -> None:
+    review = tmp_path / "review.md"
+    review.write_bytes(repo.good().encode() + b"\nAlso `bad\xffname`.\n")
+    done = run_cli(repo, review, "--range", repo.span)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "UTF-8" in done.stderr
+
+
+def test_odd_unicode_is_shown_as_question_marks(repo: Repo, tmp_path: Path) -> None:
+    text = repo.good().replace("`pkg/tools.py:5`", "`pkg/tools\u200b.py:5` \u202e")
+    review = tmp_path / "review.md"
+    review.write_text(text, encoding="utf-8")
+    done = run_cli(repo, review, "--range", repo.span)
+    assert done.returncode == 1
+    assert done.stdout.isascii()
+    assert "tools?.py" in done.stdout
+    assert "path form refused (unprintable)" in done.stdout
+
+
+def test_output_lines_are_bounded_and_capped(repo: Repo, tmp_path: Path) -> None:
+    long_path = "a/" * 3000 + "x.py:1"
+    many = "".join(f"\nSee `missing_name_{n}`.\n" for n in range(cre.MAX_LINES + 20))
+    review = tmp_path / "review.md"
+    review.write_text(repo.good() + f"\n`{long_path}`\n" + many, encoding="utf-8")
+    done = run_cli(repo, review, "--range", repo.span)
+    lines = done.stdout.splitlines()
+    assert done.returncode == 1
+    assert len(lines) == cre.MAX_LINES + 1
+    assert lines[-1].startswith("... and ")
+    assert max(len(line) for line in lines) <= cre.MAX_SHOWN + 40
+
+
+def test_show_replaces_control_and_format_characters() -> None:
+    assert cre.show("a\x00b\x1bc\u200bd\u202ee\tf") == "a?b?c?d?e?f"
+    assert cre.show("x" * (cre.MAX_SHOWN + 50)).endswith("...")
+    assert cre.show("\u0e01").isascii()
+
+
+# --------------------------------------------------------------------------- usage errors
+
+
+@pytest.mark.parametrize(
+    ("span", "reason"),
+    [
+        ("--all..HEAD", "malformed"),
+        ("a b..HEAD", "malformed"),
+        ("nope..HEAD", "does not name a commit"),
+        ("HEAD", "joined by"),
+        ("HEAD...HEAD~1", "joined by"),
+    ],
+)
+def test_bad_range_exits_2_without_echoing_it(
+    repo: Repo, tmp_path: Path, span: str, reason: str
+) -> None:
+    review = tmp_path / "review.md"
+    review.write_text(repo.good(), encoding="utf-8")
+    done = run_cli(repo, review, f"--range={span}")
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert reason in done.stderr
+    assert span not in done.stderr
+
+
+def test_missing_review_file_exits_2(repo: Repo, tmp_path: Path) -> None:
+    done = run_cli(repo, tmp_path / "absent.md", "--range", repo.span)
+    assert (done.returncode, done.stdout) == (2, "")

@@ -23,7 +23,7 @@ Where is what. The core modules are listed above; this covers the rest.
 | The fixture the grounding evaluation reads (frozen) | `grounding-cohort/` |
 | Training | `scripts/build_notebook.py` generates `notebooks/train_omniagent_lora.ipynb`; also `scripts/smoke_train.py`, `scripts/run_dir.py`, `scripts/promote_model.py` |
 | Dataset collection and publishing | `scripts/collect_dataset.py` (the transcript collector is disabled), `scripts/publish_dataset.py`; format in [dataset bundles](docs/dataset-bundles.md) |
-| Other scripts | `scripts/ff_guard.py` (refuses a fast-forward that would overwrite an untracked file), `scripts/make_demo_svg.py` (renders a terminal demo) |
+| Other scripts | `scripts/ff_guard.py` (refuses a fast-forward that would overwrite an untracked file), `scripts/check_review_evidence.py` (fails a code review that cites lines, code, names or results the reviewed git range does not hold; rules in [review evidence rules](docs/architecture/review-evidence-rules.md)), `scripts/make_demo_svg.py` (renders a terminal demo) |
 | Tests | `tests/`; the fake model client is `tests/fakes.py`, log capture is `tests/log_capture.py` |
 | Shipped settings and packaging | `omniagent.toml`, `pyproject.toml`, `requirements.txt` |
 | CI, issue and pull request templates | `.github/` |

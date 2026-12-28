@@ -97,6 +97,8 @@ files = [
     "scripts/holdout_eval.py",
     "scripts/session_eval.py",
     "scripts/ff_guard.py",
+    # Decides whether a code review may be trusted, so it is checked like the agent is.
+    "scripts/check_review_evidence.py",
     "tests",
 ]
 mypy_path = "scripts"

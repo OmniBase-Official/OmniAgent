@@ -1,0 +1,837 @@
+"""Fail a code review that cites lines, code, names or results the reviewed git range does not hold.
+
+    python scripts/check_review_evidence.py REVIEW.md --range BASE..HEAD [--root PATH]
+    python scripts/check_review_evidence.py REVIEW.md --commit SHA [--root PATH]
+
+The rules E1 to E10 are in docs/architecture/review-evidence-rules.md. Everything is read from git
+objects at BASE and HEAD (``git cat-file``, ``git grep`` on a commit, ``git rev-list``), never from
+the work tree. Git runs without any ``GIT_*`` variable (a git hook exports ``GIT_DIR``). No
+network, no model, nothing from the review is executed or evaluated.
+
+Exit 0: every rule holds. Exit 1: one line per failed claim (cut at MAX_LINES), each bounded to
+MAX_SHOWN characters, ASCII only, with control and format characters shown as ``?``.
+Exit 2: a usage, input or git error, never a silent pass. The review text is untrusted: it is
+capped at MAX_REVIEW_BYTES, must be UTF-8, and no file content is ever printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GIT = shutil.which("git")
+MAX_REVIEW_BYTES = 256 * 1024
+MAX_BLOB_BYTES = 4 * 1024 * 1024
+MAX_CORPUS_FILES = 200
+MAX_NAMES = 500
+MAX_PATH = 4096
+MAX_LINES = 50
+MAX_SHOWN = 200
+MAX_REV = 256
+
+SEVERITY = ("BLOCKER", "MAJOR", "MINOR", "QUESTION")
+LABELS = ("MEASURED", "RECORDED", "REPORTED", "UNVERIFIED")
+OTHER_LABELS = re.compile(r"\b(?:VERIFIED|CONFIRMED|PROVEN|TESTED|VALIDATED|CHECKED)\b")
+LABEL = re.compile(r"\b(" + "|".join(LABELS) + r")\b")
+# Fenced blocks with these info words are output or proposed code, never quotes of the diff.
+NOT_QUOTES = frozenset(
+    {
+        "suggestion",
+        "console",
+        "output",
+        "text",
+        "log",
+        "shell",
+        "sh",
+        "bash",
+        "powershell",
+        "pwsh",
+        "ps1",
+        "cmd",
+    }
+)
+OUTPUT_FENCES = NOT_QUOTES - {"suggestion"}
+KNOWN_EXTENSIONS = frozenset(
+    {
+        "py",
+        "pyi",
+        "md",
+        "toml",
+        "yml",
+        "yaml",
+        "json",
+        "jsonl",
+        "txt",
+        "cfg",
+        "ini",
+        "sh",
+        "ps1",
+        "bat",
+        "cmd",
+        "ipynb",
+        "lock",
+        "csv",
+        "html",
+        "css",
+        "js",
+        "ts",
+        "rst",
+        "in",
+    }
+)
+
+FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
+TAG = re.compile(
+    r"^[ \t]*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?\[(?P<tag>[A-Z][A-Z_-]{1,15})\](?![(:])"
+)
+HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
+QA_START = re.compile(r"^[ \t>*_-]*QA:")
+QA_LINE = re.compile(
+    r"^[ \t>*_-]*QA:\s*(?P<n>[0-9]+)\s+findings?\s*"
+    r"\((?P<c>[0-9]+)/(?P<h>[0-9]+)/(?P<m>[0-9]+)/(?P<l>[0-9]+)\)"
+    r"\s*-\s*(?P<r>[0-9]+)\s+reproduced\b"
+)
+SPAN = re.compile(r"`([^`\n]+)`")
+CITATION = re.compile(
+    r"^(?P<path>.+?):(?P<start>[0-9]{1,9})(?:-(?P<end>[0-9]{1,9}))?(?::[0-9]{1,9})?$"
+)
+BARE_SPLIT = re.compile(r"[\s()\[\]<>,;\"'|]+")
+SHA = re.compile(r"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
+WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+RUN_CLAIM = re.compile(
+    r"\b(?:ran|re-?ran|executed)\b"
+    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}?"
+    r"\b(?:pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b"
+    r"|\bexit(?:s|ed)?\s+(?:code\s+)?-?[0-9]+\b"
+    r"|\b[0-9]+\s+(?:passed|failed)\b",
+    re.IGNORECASE,
+)
+ARROW = re.compile(r"(?:->|\u2192)\s*\S")
+ELISION = frozenset({"...", "\u2026"})
+
+
+class CheckError(Exception):
+    """A fixed-text failure: no review text, path or git output travels in it."""
+
+
+@dataclass(frozen=True, order=True)
+class Failure:
+    line: int
+    rule: str
+    message: str
+    snippet: str = ""
+
+
+def show(text: str, limit: int = MAX_SHOWN) -> str:
+    """ASCII only, control and format characters as ``?``, cut at ``limit``: safe to print."""
+
+    def char(item: str) -> str:
+        if not item.isprintable():
+            return "?"
+        return item if item.isascii() else item.encode("ascii", "backslashreplace").decode()
+
+    text = "".join(map(char, text))
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def path_refusal(path: str) -> str | None:
+    """Why ``path`` is not a plain repository-relative POSIX path, or None when it is one."""
+    if not path:
+        return "empty"
+    if not path.isprintable():
+        return "unprintable"
+    if len(path) > MAX_PATH:
+        return "too long"
+    if "\\" in path:
+        return "backslash"
+    if path.startswith("/"):
+        return "absolute"
+    if re.match(r"^[A-Za-z]:", path):
+        return "drive letter"
+    if ":" in path:
+        return "colon"
+    parts = path.removeprefix("./").split("/")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        return "dot or empty segment"
+    return None
+
+
+def plain(path: str) -> str:
+    """A path that passed path_refusal, without a leading ``./`` or a trailing ``/``."""
+    return path.removeprefix("./").rstrip("/")
+
+
+# --------------------------------------------------------------------------- git
+
+
+class Git:
+    def __init__(self, root: Path) -> None:
+        if GIT is None:
+            raise CheckError("git was not found on PATH")
+        self.git = GIT
+        self.root = root
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def run(self, *args: str, stdin: bytes = b"", ok: tuple[int, ...] = (0,)) -> bytes:
+        try:
+            done = subprocess.run(  # noqa: S603 - controlled argv; shell=False
+                [self.git, "-C", str(self.root), *args],
+                input=stdin,
+                capture_output=True,
+                env=self.env,
+                check=False,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise CheckError("git could not be run") from error
+        if done.returncode not in ok:
+            raise CheckError(f"git {args[0]} failed")
+        return done.stdout
+
+    def commit(self, rev: str) -> str:
+        if not rev or rev.startswith("-") or len(rev) > MAX_REV or not rev.isprintable():
+            raise CheckError("a revision is malformed")
+        if any(char.isspace() for char in rev):
+            raise CheckError("a revision is malformed")
+        try:
+            out = self.run("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+        except CheckError:
+            raise CheckError("a revision does not name a commit") from None
+        return out.decode().strip()
+
+    def parent_or_empty_tree(self, sha: str) -> tuple[str, bool]:
+        out = self.run("rev-parse", "--verify", "--quiet", f"{sha}^1^{{commit}}", ok=(0, 1))
+        if out.strip():
+            return out.decode().strip(), True
+        empty = self.run("hash-object", "-t", "tree", "--stdin")
+        return empty.decode().strip(), False
+
+    def batch_check(self, specs: Iterable[str]) -> dict[str, tuple[str, str, int] | str]:
+        """spec -> (sha, type, size), or "missing" / "ambiguous". Specs hold no whitespace."""
+        wanted = sorted(set(specs))
+        if not wanted:
+            return {}
+        listing = "".join(spec + "\n" for spec in wanted).encode("utf-8", "surrogateescape")
+        lines = self.run("cat-file", "--batch-check", stdin=listing).decode("utf-8", "replace")
+        answers: dict[str, tuple[str, str, int] | str] = {}
+        for spec, line in zip(wanted, lines.splitlines(), strict=False):
+            fields = line.split(" ")
+            if len(fields) != len(("sha", "type", "size")) or not fields[2].isdigit():
+                answers[spec] = "ambiguous" if line.endswith(" ambiguous") else "missing"
+            else:
+                answers[spec] = (fields[0], fields[1], int(fields[2]))
+        return answers
+
+    def blob(self, sha: str) -> bytes:
+        return self.run("cat-file", "blob", sha)
+
+    def changed(self, base: str, head: str) -> list[str]:
+        out = self.run("diff", "--name-only", "-z", "--no-renames", base, head)
+        return sorted({os.fsdecode(name) for name in out.split(b"\0") if name})
+
+    def history(self, revs: list[str]) -> set[str]:
+        return set(self.run("rev-list", *revs, "--").decode().split())
+
+    def words(self, rev: str, names: set[str]) -> set[str]:
+        if not names:
+            return set()
+        patterns = "".join(name + "\n" for name in sorted(names)).encode()
+        out = self.run(
+            "grep", "-h", "-o", "-w", "-F", "-I", "-f", "-", rev, "--", stdin=patterns, ok=(0, 1)
+        )
+        return set(out.decode("utf-8", "replace").split())
+
+    def refs(self) -> set[str]:
+        return set(
+            self.run("for-each-ref", "--format=%(refname)").decode("utf-8", "replace").split()
+        )
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+@dataclass
+class Fence:
+    line: int
+    info: str
+    indent: str
+    body: list[str] = field(default_factory=list)
+    closed: bool = False
+
+
+@dataclass
+class Finding:
+    line: int
+    tag: str
+    lines: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Parsed:
+    lines: list[str]
+    prose: dict[int, str]  # line number -> text, for lines outside every fence
+    fences: list[Fence]
+    findings: list[Finding]
+    unknown_tags: list[tuple[int, str]]
+
+
+def split_lines(text: str) -> list[str]:
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def parse(text: str) -> Parsed:
+    lines = split_lines(text)
+    prose: dict[int, str] = {}
+    fences: list[Fence] = []
+    open_fence: Fence | None = None
+    close_mark = ""
+    for number, line in enumerate(lines, 1):
+        if open_fence is not None:
+            stripped = line.strip()
+            if stripped and set(stripped) == {close_mark[0]} and len(stripped) >= len(close_mark):
+                open_fence.closed = True
+                open_fence = None
+            else:
+                open_fence.body.append(line)
+            continue
+        match = FENCE.match(line)
+        if match:
+            open_fence = Fence(number, match["info"].lower(), match["indent"])
+            close_mark = match["mark"]
+            fences.append(open_fence)
+            continue
+        prose[number] = line
+
+    findings: list[Finding] = []
+    unknown: list[tuple[int, str]] = []
+    current: Finding | None = None
+    indent = 0
+    blank_before = False
+    for number, line in enumerate(lines, 1):
+        in_prose = number in prose
+        tag = TAG.match(line) if in_prose else None
+        if tag and tag["tag"] not in SEVERITY:
+            unknown.append((number, tag["tag"]))
+            current = None
+            continue
+        if tag:
+            current = Finding(number, tag["tag"], [number])
+            findings.append(current)
+            indent = len(line) - len(line.lstrip())
+            blank_before = False
+            continue
+        if current is None:
+            continue
+        if in_prose and (HEADING.match(line) or QA_START.match(line)):
+            current = None
+            continue
+        if in_prose and not line.strip():
+            blank_before = True
+            continue
+        if in_prose and blank_before and len(line) - len(line.lstrip()) <= indent:
+            current = None
+            continue
+        current.lines.append(number)
+    return Parsed(lines, prose, fences, findings, unknown)
+
+
+def spans(line: str) -> list[str]:
+    return SPAN.findall(line)
+
+
+def citation(token: str) -> tuple[str, int, int] | None:
+    match = CITATION.match(token)
+    if not match:
+        return None
+    start = int(match["start"])
+    end = int(match["end"]) if match["end"] else start
+    return match["path"], start, end
+
+
+def looks_like_path(token: str) -> bool:
+    if "://" in token:
+        return False
+    if "/" in token or "\\" in token:
+        return True
+    if re.match(r"^\.[A-Za-z]", token):
+        return True
+    extension = token.rsplit(".", 1)[-1] if "." in token else ""
+    return extension.lower() in KNOWN_EXTENSIONS
+
+
+def citations_on(line: str) -> list[tuple[str, int, int, str]]:
+    """Every ``path:line[-end]`` on a prose line: whole inline spans, and bare path-like tokens."""
+    found: list[tuple[str, int, int, str]] = []
+    for span in spans(line):
+        if not any(char.isspace() for char in span):
+            cited = citation(span)
+            if cited:
+                found.append((*cited, span))
+    for word in BARE_SPLIT.split(SPAN.sub(" ", line)):
+        token = word.rstrip(".:!?")
+        cited = citation(token)
+        if cited and looks_like_path(cited[0]):
+            found.append((*cited, token))
+    return found
+
+
+# --------------------------------------------------------------------------- the checker
+
+
+@dataclass
+class Version:
+    """One file at one reviewed commit."""
+
+    kind: str
+    size: int
+    sha: str
+    text: list[str] | None = None
+
+
+class Checker:
+    def __init__(self, git: Git, base: str, head: str, base_is_commit: bool) -> None:
+        self.git = git
+        self.base = base
+        self.head = head
+        self.base_is_commit = base_is_commit
+        self.revs = (head, base)
+        self.failures: list[Failure] = []
+        self._versions: dict[tuple[str, str], Version | None] = {}
+
+    def fail(self, line: int, rule: str, message: str, snippet: str = "") -> None:
+        self.failures.append(Failure(line, rule, message, snippet))
+
+    # -- file versions, from git objects only
+    def load(self, paths: Iterable[str]) -> None:
+        wanted = {(rev, path) for rev in self.revs for path in paths} - set(self._versions)
+        answers = self.git.batch_check(f"{rev}:{path}" for rev, path in wanted)
+        for rev, path in wanted:
+            answer = answers.get(f"{rev}:{path}", "missing")
+            if isinstance(answer, str):
+                self._versions[(rev, path)] = None
+            else:
+                self._versions[(rev, path)] = Version(answer[1], answer[2], answer[0])
+
+    def version(self, rev: str, path: str) -> Version | None:
+        self.load([path])
+        return self._versions[(rev, path)]
+
+    def text(self, version: Version) -> list[str] | None:
+        if version.kind != "blob" or version.size > MAX_BLOB_BYTES:
+            return None
+        if version.text is None:
+            data = self.git.blob(version.sha).decode("utf-8", "replace")
+            version.text = data.replace("\r\n", "\n").split("\n")
+            if version.text and version.text[-1] == "":
+                version.text.pop()
+        return version.text
+
+    # -- E4
+    def check_citation(self, number: int, path: str, start: int, end: int, raw: str) -> str | None:
+        refused = path_refusal(path)
+        if refused:
+            self.fail(number, "E4", f"path form refused ({refused})", raw)
+            return None
+        name = plain(path)
+        versions = [v for v in (self.version(rev, name) for rev in self.revs) if v is not None]
+        if not versions:
+            self.fail(number, "E4", "no such file at the reviewed commits", raw)
+            return None
+        blobs = [v for v in versions if v.kind == "blob"]
+        if not blobs:
+            self.fail(number, "E4", "not a file at the reviewed commits", raw)
+            return None
+        if start == 0:
+            self.fail(number, "E4", "line 0 does not exist", raw)
+            return name
+        if end < start:
+            self.fail(number, "E4", "range ends before it starts", raw)
+            return name
+        counts = [len(t) for t in (self.text(v) for v in blobs) if t is not None]
+        if not counts:
+            self.fail(number, "E4", "file too large to check", raw)
+            return name
+        if end > max(counts):
+            self.fail(number, "E4", f"past the end of the file ({max(counts)} lines)", raw)
+        return name
+
+    # -- E5
+    def check_quote(self, fence: Fence, corpus: list[str]) -> None:
+        body = [line.removeprefix(fence.indent) for line in fence.body]
+        sides: list[tuple[list[str], tuple[str, ...]]]
+        if fence.info == "diff":
+            head_side, base_side = diff_sides(body)
+            sides = [(head_side, (self.head,)), (base_side, (self.base,))]
+        else:
+            sides = [(body, self.revs)]
+        for side, revs in sides:
+            chunks = chunked(side)
+            if not chunks:
+                continue
+            if not any(self.found_in(chunks, rev, corpus) for rev in revs):
+                first = next(line for chunk in chunks for line in chunk if line)
+                self.fail(
+                    fence.line,
+                    "E5",
+                    "quoted code is not in the changed or cited files at the reviewed commits",
+                    first,
+                )
+                return
+
+    def found_in(self, chunks: list[list[str]], rev: str, corpus: list[str]) -> bool:
+        for path in corpus:
+            version = self.version(rev, path)
+            text = self.text(version) if version is not None else None
+            if text is not None and contains_in_order([line.strip() for line in text], chunks):
+                return True
+        return False
+
+
+def diff_sides(body: list[str]) -> tuple[list[str], list[str]]:
+    head: list[str] = []
+    base: list[str] = []
+    for line in body:
+        if line.startswith(("@@", "+++ ", "--- ", "diff --git", "index ")):
+            continue
+        marker, rest = line[:1], line[1:]
+        if marker == "+":
+            head.append(rest)
+        elif marker == "-":
+            base.append(rest)
+        else:
+            content = rest if marker == " " else line
+            head.append(content)
+            base.append(content)
+    return head, base
+
+
+def chunked(body: list[str]) -> list[list[str]]:
+    """Stripped quote lines split at ``...`` lines, each chunk without blank ends."""
+    chunks: list[list[str]] = [[]]
+    for line in body:
+        stripped = line.strip()
+        if stripped in ELISION:
+            chunks.append([])
+        else:
+            chunks[-1].append(stripped)
+    trimmed = []
+    for chunk in chunks:
+        while chunk and not chunk[0]:
+            chunk.pop(0)
+        while chunk and not chunk[-1]:
+            chunk.pop()
+        if chunk:
+            trimmed.append(chunk)
+    return trimmed
+
+
+def contains_in_order(text: list[str], chunks: list[list[str]]) -> bool:
+    position = 0
+    for chunk in chunks:
+        size = len(chunk)
+        for index in range(position, len(text) - size + 1):
+            if text[index] == chunk[0] and text[index : index + size] == chunk:
+                position = index + size
+                break
+        else:
+            return False
+    return True
+
+
+def resolve_range(git: Git, rev_range: str | None, commit: str | None) -> tuple[str, str, bool]:
+    if commit is not None:
+        head = git.commit(commit)
+        base, base_is_commit = git.parent_or_empty_tree(head)
+        return base, head, base_is_commit
+    if rev_range is None or rev_range.count("..") != 1 or "..." in rev_range:
+        raise CheckError("the range must be two commits joined by '..'")
+    left, right = rev_range.split("..")
+    return git.commit(left), git.commit(right), True
+
+
+def check(root: Path, rev_range: str | None, text: str, commit: str | None = None) -> list[Failure]:
+    git = Git(root)
+    base, head, base_is_commit = resolve_range(git, rev_range, commit)
+    checker = Checker(git, base, head, base_is_commit)
+    parsed = parse(text)
+    run_rules(checker, parsed)
+    return sorted(set(checker.failures))
+
+
+def run_rules(checker: Checker, parsed: Parsed) -> None:
+    git = checker.git
+    prose = parsed.prose
+
+    # E2: line-start tags are the four of AGENTS.md section 4.
+    for number, tag in parsed.unknown_tags:
+        checker.fail(number, "E2", "severity tag is not BLOCKER, MAJOR, MINOR or QUESTION", tag)
+
+    # E4 for every citation; E3 for every finding that must cite.
+    cited_paths: set[str] = set()
+    cited_lines: dict[int, int] = {}
+    for number, line in prose.items():
+        for path, start, end, raw in citations_on(line):
+            cited_lines[number] = cited_lines.get(number, 0) + 1
+            name = checker.check_citation(number, path, start, end, raw)
+            if name:
+                cited_paths.add(name)
+    for finding in parsed.findings:
+        if finding.tag != "QUESTION" and not any(n in cited_lines for n in finding.lines):
+            checker.fail(
+                finding.line,
+                "E3",
+                "finding cites no path:line",
+                parsed.lines[finding.line - 1].strip(),
+            )
+
+    # E10 then E5: every fence is closed; every quote fence is in the code.
+    changed = set(git.changed(checker.base, checker.head)) - cited_paths
+    corpus = [*sorted(cited_paths), *sorted(changed)][:MAX_CORPUS_FILES]
+    checker.load(corpus)
+    for fence in parsed.fences:
+        if not fence.closed:
+            checker.fail(fence.line, "E10", "code fence is never closed", fence.info)
+        elif fence.info not in NOT_QUOTES:
+            checker.check_quote(fence, corpus)
+
+    check_names(checker, parsed)
+    check_claims(checker, parsed)
+    check_qa(checker, parsed)
+
+
+@dataclass
+class Names:
+    """What a review names, each with the first review line that names it."""
+
+    shas: dict[str, int] = field(default_factory=dict)
+    paths: dict[str, tuple[int, str]] = field(default_factory=dict)
+    words: dict[str, tuple[int, str]] = field(default_factory=dict)
+    test_ids: list[tuple[int, str, str, str]] = field(default_factory=list)
+
+
+def collect_names(parsed: Parsed) -> Names:
+    names = Names()
+    for number, line in parsed.prose.items():
+        for token in SHA.findall(SPAN.sub(lambda m: f" {m.group(1)} ", line)):
+            if re.search(r"[0-9]", token) and re.search(r"[a-f]", token):
+                names.shas.setdefault(token, number)
+        for span in spans(line):
+            if any(char.isspace() for char in span) or citation(span) or SHA.fullmatch(span):
+                continue
+            if span.startswith("-") or "://" in span:
+                continue
+            if "::" in span:
+                path, _, rest = span.partition("::")
+                for name in rest.split("::"):
+                    names.test_ids.append((number, path, re.sub(r"\[.*\]$", "", name), span))
+                names.paths.setdefault(path, (number, span))
+            elif looks_like_path(span):
+                names.paths.setdefault(span, (number, span))
+            elif IDENTIFIER.match(span):
+                for part in span.removesuffix("()").split("."):
+                    names.words.setdefault(part, (number, span))
+    return names
+
+
+def check_names(checker: Checker, parsed: Parsed) -> None:
+    """E1 and E6: SHAs, paths, branches, identifiers and test ids exist at the reviewed commits."""
+    names = collect_names(parsed)
+    check_shas(checker, names.shas)
+    check_paths(checker, names.paths)
+    check_test_ids(checker, names.test_ids)
+    check_words(checker, names.words)
+
+
+def check_shas(checker: Checker, shas: dict[str, int]) -> None:
+    git = checker.git
+    answers = git.batch_check(list(shas)[:MAX_NAMES])
+    revs = [checker.head, checker.base] if checker.base_is_commit else [checker.head]
+    history = git.history(revs)
+    named_head = False
+    for token, number in shas.items():
+        answer = answers.get(token, "missing")
+        if isinstance(answer, str):
+            checker.fail(number, "E6", f"SHA is {answer} in the repository", token)
+            continue
+        sha, kind, _ = answer
+        named_head = named_head or sha == checker.head
+        if kind == "commit" and sha not in history:
+            checker.fail(number, "E6", "commit is not in the reviewed history", token)
+    if not named_head:
+        checker.fail(0, "E1", f"review never names the reviewed head commit {checker.head[:12]}")
+
+
+def check_paths(checker: Checker, paths: dict[str, tuple[int, str]]) -> None:
+    refs = checker.git.refs()
+    for raw, (number, span) in list(paths.items())[:MAX_NAMES]:
+        refused = path_refusal(raw)
+        if refused:
+            checker.fail(number, "E6", f"path form refused ({refused})", span)
+            continue
+        if any(checker.version(rev, plain(raw)) is not None for rev in checker.revs):
+            continue
+        if any(f"refs/{kind}/{raw}" in refs for kind in ("heads", "remotes", "tags")):
+            continue
+        message = "no such file, directory or branch at the reviewed commits"
+        checker.fail(number, "E6", message, span)
+
+
+def check_test_ids(checker: Checker, test_ids: list[tuple[int, str, str, str]]) -> None:
+    for number, path, name, span in test_ids[:MAX_NAMES]:
+        if path_refusal(path) or not WORD.match(name):
+            continue  # check_paths reports the path; a malformed name cannot be in the file
+        pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+        versions = [checker.version(rev, plain(path)) for rev in checker.revs]
+        texts = [checker.text(version) for version in versions if version is not None]
+        if not any(t is not None and any(pattern.search(line) for line in t) for t in texts):
+            message = "test name is not in that file at the reviewed commits"
+            checker.fail(number, "E6", message, span)
+
+
+def check_words(checker: Checker, words: dict[str, tuple[int, str]]) -> None:
+    wanted = set(list(words)[:MAX_NAMES])
+    present: set[str] = set()
+    for rev in checker.revs:
+        present |= checker.git.words(rev, wanted)
+    for word in sorted(wanted - present):
+        number, span = words[word]
+        checker.fail(number, "E6", "name does not occur at the reviewed commits", span)
+
+
+def check_claims(checker: Checker, parsed: Parsed) -> None:
+    """E7 and E8: run claims carry a label, MEASURED/RECORDED carry command and output."""
+    fence_starts = {fence.line: fence for fence in parsed.fences}
+    for number, line in parsed.prose.items():
+        if QA_START.match(line):
+            continue
+        for label in OTHER_LABELS.findall(line):
+            checker.fail(
+                number,
+                "E8",
+                "evidence label is not MEASURED, RECORDED, REPORTED or UNVERIFIED",
+                label,
+            )
+        labels = set(LABEL.findall(line))
+        claims = bool(RUN_CLAIM.search(line))
+        if not claims and not labels & {"MEASURED", "RECORDED"}:
+            continue
+        if not labels:
+            checker.fail(number, "E7", "run claim carries no evidence label", line.strip())
+            continue
+        if not labels & {"MEASURED", "RECORDED"}:
+            continue
+        commands = [s for s in spans(line) if not citation(s)]
+        masked = SPAN.sub("`x`", line)
+        output = bool(ARROW.search(masked)) or next_is_output(parsed, number, fence_starts)
+        if not commands or not output:
+            checker.fail(
+                number,
+                "E7",
+                "MEASURED or RECORDED claim lacks a `command` and its " "output",
+                line.strip(),
+            )
+
+
+def next_is_output(parsed: Parsed, number: int, fence_starts: dict[int, Fence]) -> bool:
+    for following in range(number + 1, len(parsed.lines) + 1):
+        if following in fence_starts:
+            return fence_starts[following].info in OUTPUT_FENCES
+        if parsed.lines[following - 1].strip():
+            return False
+    return False
+
+
+def check_qa(checker: Checker, parsed: Parsed) -> None:
+    """E9: the QA line of AGENTS.md section 8 matches the findings."""
+    qa_lines = [(n, line) for n, line in parsed.prose.items() if QA_START.match(line)]
+    if not qa_lines:
+        checker.fail(0, "E9", "review has no QA: line")
+        return
+    number, line = qa_lines[-1]
+    match = QA_LINE.match(line)
+    if not match:
+        checker.fail(
+            number,
+            "E9",
+            "QA: line is not 'QA: <n> findings (C/H/M/L) - <n> reproduced'",
+            line.strip(),
+        )
+        return
+    tags = [finding.tag for finding in parsed.findings]
+    blockers, majors, minors = (tags.count(tag) for tag in ("BLOCKER", "MAJOR", "MINOR"))
+    n, c, h, m, low, reproduced = (int(match[key]) for key in "nchmlr")
+    wrong = (
+        n != blockers + majors + minors
+        or c + h != blockers
+        or m != majors
+        or low != minors
+        or reproduced > n
+    )
+    if wrong:
+        checker.fail(
+            number,
+            "E9",
+            f"QA: counts do not match the findings ({blockers} BLOCKER, "
+            f"{majors} MAJOR, {minors} MINOR)",
+            line.strip(),
+        )
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def read_review(path: Path) -> str:
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_REVIEW_BYTES + 1)
+    except OSError as error:
+        raise CheckError("the review file could not be read") from error
+    if len(data) > MAX_REVIEW_BYTES:
+        raise CheckError(f"the review is larger than {MAX_REVIEW_BYTES} bytes")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise CheckError("the review is not valid UTF-8") from None
+
+
+def render(failure: Failure) -> str:
+    where = f"line {failure.line}" if failure.line else "review"
+    snippet = f': "{failure.snippet}"' if failure.snippet else ""
+    return show(f"{where}: {failure.rule} {failure.message}{snippet}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Exit 1 if a code review cites what the reviewed git range does not hold."
+    )
+    parser.add_argument("review", type=Path, help="The review, as a UTF-8 markdown file.")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--range", dest="rev_range", help="BASE..HEAD, the reviewed diff.")
+    target.add_argument("--commit", help="One commit; its diff against its first parent.")
+    parser.add_argument("--root", type=Path, default=Path(), help="Repository (default: here).")
+    args = parser.parse_args(argv)
+    try:
+        text = read_review(args.review)
+        found = check(args.root, args.rev_range, text, args.commit)
+    except CheckError as error:
+        print(f"check_review_evidence: {error}", file=sys.stderr)
+        return 2
+    for failure in found[:MAX_LINES]:
+        print(render(failure))
+    if len(found) > MAX_LINES:
+        print(f"... and {len(found) - MAX_LINES} more")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
