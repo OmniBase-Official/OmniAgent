@@ -123,10 +123,17 @@ RUN_CLAIM = re.compile(
     r"\b(?:ran|re-?ran|executed)\b"
     r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}?"
     r"\b(?:pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b"
-    r"|\bexit(?:s|ed)?\s+(?:code\s+)?-?[0-9]+\b"
+    r"|\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
+    r"|\bexit\s*[=:]\s*-?[0-9]+\b"
+    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
     r"|\b[0-9]+\s+(?:passed|failed)\b",
     re.IGNORECASE,
 )
+LIST_ITEM = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+")
+# Quote marks, then an optional list marker and bold: what may come before a label or a Fix:.
+LINE_LEAD = r"^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
+LABEL_START = re.compile(LINE_LEAD + r"(?:" + "|".join(LABELS) + r")\b")
+FIX_START = re.compile(LINE_LEAD + r"(?:suggested\s+)?fix(?:\*\*)?:", re.IGNORECASE)
 ARROW = re.compile(r"(?:->|\u2192)\s*\S")
 ELISION = frozenset({"...", "\u2026"})
 
@@ -825,38 +832,67 @@ def check_words(checker: Checker, words: dict[str, tuple[int, str]]) -> None:
         checker.fail(number, "E6", "name does not occur at the reviewed commits", span)
 
 
+def claim_units(parsed: Parsed) -> list[tuple[int, int, str]]:
+    """Paragraphs and list items as (first line, last line, lines joined by spaces).
+
+    A unit starts after a blank line, a fence or a QA line, and at a heading, a list item, a
+    finding tag, an evidence label and a ``Fix:`` line; other prose lines continue the unit.
+    """
+    units: list[tuple[int, int, str]] = []
+    current: list[int] = []
+
+    def close() -> None:
+        if current:
+            joined = " ".join(parsed.lines[n - 1].strip() for n in current)
+            units.append((current[0], current[-1], joined))
+            current.clear()
+
+    for number in range(1, len(parsed.lines) + 1):
+        line = parsed.prose.get(number)
+        if line is None or not line.strip() or QA_START.match(line):
+            close()
+            continue
+        heading = HEADING.match(line)
+        starts = heading or LIST_ITEM.match(line) or TAG.match(line)
+        if starts or LABEL_START.match(line) or FIX_START.match(line):
+            close()
+        current.append(number)
+        if heading:
+            close()
+    close()
+    return units
+
+
 def check_claims(checker: Checker, parsed: Parsed) -> None:
     """E7 and E8: run claims carry a label, MEASURED/RECORDED carry command and output."""
     fence_starts = {fence.line: fence for fence in parsed.fences}
     for number, line in parsed.prose.items():
         if QA_START.match(line):
             continue
-        for label in OTHER_LABELS.findall(line):
+        for label in OTHER_LABELS.findall(SPAN.sub(" ", line)):
             checker.fail(
                 number,
                 "E8",
                 "evidence label is not MEASURED, RECORDED, REPORTED or UNVERIFIED",
                 label,
             )
-        labels = set(LABEL.findall(line))
-        claims = bool(RUN_CLAIM.search(line))
+    for first, last, text in claim_units(parsed):
+        prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
+        labels = set(LABEL.findall(prose))
+        claims = not FIX_START.match(text) and bool(RUN_CLAIM.search(prose))
         if not claims and not labels & {"MEASURED", "RECORDED"}:
             continue
         if not labels:
-            checker.fail(number, "E7", "run claim carries no evidence label", line.strip())
+            checker.fail(first, "E7", "run claim carries no evidence label", text)
             continue
         if not labels & {"MEASURED", "RECORDED"}:
             continue
-        commands = [s for s in spans(line) if not citation(s)]
-        masked = SPAN.sub("`x`", line)
-        output = bool(ARROW.search(masked)) or next_is_output(parsed, number, fence_starts)
+        commands = [span for span in spans(text) if not citation(span)]
+        masked = SPAN.sub("`x`", text)
+        output = bool(ARROW.search(masked)) or next_is_output(parsed, last, fence_starts)
         if not commands or not output:
-            checker.fail(
-                number,
-                "E7",
-                "MEASURED or RECORDED claim lacks a `command` and its " "output",
-                line.strip(),
-            )
+            message = "MEASURED or RECORDED claim lacks a `command` and its output"
+            checker.fail(first, "E7", message, text)
 
 
 def next_is_output(parsed: Parsed, number: int, fence_starts: dict[int, Fence]) -> bool:

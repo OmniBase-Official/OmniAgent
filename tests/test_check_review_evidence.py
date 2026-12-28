@@ -616,6 +616,47 @@ def test_e7_reported_or_unverified_claim_needs_no_output(repo: Repo, line: str) 
     assert failures(repo, repo.good() + f"\n{line}\n") == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MEASURED: `python -m pytest -q` on the shared\n  tree -> 3 passed",
+        "MEASURED: `python -m ruff check .` and\n  `python -m mypy` gave:\n\n```console\nok\n```",
+        "- MEASURED: `python -m pytest -q`\n  on the shared tree -> 3 passed",
+    ],
+)
+def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix: return exit code 2 so the tests fail loudly.",
+        "  Fix: raise CheckError (exit=2) and the gates stay green.",
+        "- **Fix:** the suite fails until the guard is back.",
+        "The script should exit 2 on a bad range.",
+        "The rules use the `MEASURED:` and `VERIFIED:` prefixes.",
+    ],
+)
+def test_f8_fix_text_status_words_and_spanned_labels_are_not_claims(
+    repo: Repo, text: str
+) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MEASURED: `python -m pytest`\n  and it was fine.",
+        "I ran the suite\n  and it is fine.",
+        "MEASURED: `python -m pytest` -> 3 passed\nRECORDED: the suite was green.",
+        "The tests\n  passed.",
+    ],
+)
+def test_f8_wrapped_claims_that_lack_evidence_still_fail(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 
