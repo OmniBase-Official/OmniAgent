@@ -52,7 +52,7 @@ from agent import (
     validate_openai_client_endpoint,
 )
 from sandbox import Workspace, get_workspace, set_workspace
-from tools import FIXED_TOOL_ALLOWLIST, ToolEnding
+from tools import FIXED_TOOL_ALLOWLIST, TOOLS, ToolEnding, parse_tool_args
 
 if TYPE_CHECKING:
     from openai import OpenAI
@@ -1335,6 +1335,106 @@ def _tool_ending(step: Step) -> str:
     if type(word) is str and word in _TOOL_ENDINGS and word != ToolEnding.NONE:
         return word
     return _FAIL_CLOSED_ENDING[_tool_category(step.observation)]
+
+
+#: The longest action input whose shape is computed: anything longer is ``other`` before any
+#: parsing or other work (amendment of 2026-12-28, rule 2).
+_ARG_SHAPE_MAX_INPUT = 1_024
+#: The colon tail ``:D`` or ``:D:`` and the space tail, one or two ``[ \t]+-?D`` groups (the
+#: grammar of the line-number hint in ``tools.py``). ``D`` is 1 to 9 ASCII digits: ``[0-9]``,
+#: never ``\d``, which would take other scripts' digits.
+_COLON_TAIL = re.compile(r":[0-9]{1,9}:?")
+_SPACE_TAIL = re.compile(r"(?:[ \t]+-?[0-9]{1,9}){1,2}")
+_DRIVE_PREFIX = re.compile(r"[A-Za-z]:")
+#: ASCII ``A``-``Z`` to ``a``-``z`` and nothing else: no look-alike folds onto ASCII.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _normalized_arg(path: str) -> str:
+    """``N(A)``: the sandbox's own first step, plus separator handling. No Unicode folding."""
+    text = path.strip().strip("\"'").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    lead = "//" if text.startswith("//") else ""
+    text = lead + re.sub("/+", "/", text[len(lead) :])
+    return text.removesuffix("/")
+
+
+def _is_escape_or_hidden(text: str) -> bool:
+    segments = text.split("/")
+    return (
+        text.startswith(("/", "~"))
+        or _DRIVE_PREFIX.match(text) is not None
+        or "\0" in text
+        or any(segment.startswith(".") for segment in segments)
+    )
+
+
+def _has_tail(rest: str) -> bool:
+    return _COLON_TAIL.fullmatch(rest) is not None or _SPACE_TAIL.fullmatch(rest) is not None
+
+
+def _shape_against(text: str, path: str) -> str | None:
+    """Rules 5 to 11 for one path the turn names, in order; None when none matches."""
+    rest = text[len(path) :] if text.startswith(path) else None
+    folder_part, _, base = path.rpartition("/")
+    after_base = text[len(base) :] if folder_part and text.startswith(base) else None
+    rules = (
+        ("exact", text == path),
+        ("exact_but_case", text.translate(_ASCII_LOWER) == path.translate(_ASCII_LOWER)),
+        ("colon_tail", rest is not None and _COLON_TAIL.fullmatch(rest) is not None),
+        ("space_tail", rest is not None and _SPACE_TAIL.fullmatch(rest) is not None),
+        ("folder_dropped", bool(folder_part) and text == base),
+        ("dropped_with_tail", after_base is not None and _has_tail(after_base)),
+        ("extra_prefix", text.endswith("/" + path) and len(text) > len(path)),
+    )
+    return next((word for word, matched in rules if matched), None)
+
+
+def read_file_arg_shape(action_input: str | None, paths: tuple[str, ...], folder: str) -> str:
+    """One closed word for how a ``read_file`` argument relates to the paths its turn names.
+
+    The contract amendment of 2026-12-28 (PM ruling 272), section (b). ``paths`` is ``P``, the
+    turn's subject first; ``folder`` is ``F``, the subject's one folder. The word is lexical and
+    computed in memory: nothing here touches the file system, the sandbox or the workspace, so
+    the word carries no bit about whether any file exists. Only the word leaves this function;
+    the argument, any path, its length and any hash of it are never returned or kept.
+
+    Rules 1 to 4 do not depend on a path. Rules 5 to 11 are path-major: every rule for the
+    first path, then every rule for the next. Rules 12 to 14 apply only when no path matched.
+    """
+    if action_input is None:
+        return "no_path"
+    if len(action_input) > _ARG_SHAPE_MAX_INPUT:
+        return "other"
+    try:
+        argument = parse_tool_args(TOOLS["read_file"], action_input).path
+    except ValueError:
+        # ToolArgumentError is a ValueError; its message carries the argument and is dropped.
+        return "no_path"
+    text = _normalized_arg(argument)
+    if not text:
+        return "no_path"
+    if _is_escape_or_hidden(text):
+        return "escape_or_hidden"
+    for path in paths:
+        word = _shape_against(text, path)
+        if word is not None:
+            return word
+    subject = paths[0] if paths else ""
+    if text == folder and subject.startswith(folder + "/"):
+        return "subject_folder"
+    name = text.removeprefix(folder + "/") if text.startswith(folder + "/") else ""
+    if name and "/" not in name:
+        return "other_in_folder"
+    return "other"
+
+
+def _step_arg_shape(step: Step, paths: tuple[str, ...], folder: str) -> str:
+    """Rule 1, then :func:`read_file_arg_shape`: ``not_read_file`` for any other tool."""
+    if step.action != "read_file":
+        return "not_read_file"
+    return read_file_arg_shape(step.action_input, paths, folder)
 
 
 def _observe_revision() -> tuple[str, bool | str]:
