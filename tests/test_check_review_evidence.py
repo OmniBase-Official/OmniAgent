@@ -226,6 +226,48 @@ def test_e2_markdown_link_and_checkbox_are_not_tags(repo: Repo) -> None:
 # --------------------------------------------------------------------------- E3 finding cites
 
 
+QA_NONE = "QA: 0 findings (0/0/0/0) - 0 reproduced - not tested: nothing"
+
+
+def minimal(repo: Repo, body: str, qa: str = QA_NONE) -> str:
+    """A review that names the head and holds only ``body`` and a QA line."""
+    return f"# Review of {repo.head}\n\n{body}\n\n{qa}\n"
+
+
+TAG_FORMS = [
+    "- [{tag}] nothing cited here",
+    "- [{tag}]: nothing cited here",
+    "### [{tag}] nothing cited here",
+    "> [{tag}] nothing cited here",
+    "> - **[{tag}]** nothing cited here",
+    "1. [{tag}]: nothing cited here",
+]
+
+
+@pytest.mark.parametrize("form", TAG_FORMS)
+def test_f1_uncited_blocker_in_every_form_fails_e3(repo: Repo, form: str) -> None:
+    assert rules(failures(repo, minimal(repo, form.format(tag="BLOCKER")))) == ["E3", "E9"]
+
+
+@pytest.mark.parametrize("form", TAG_FORMS)
+def test_f1_uncited_question_in_every_form_passes(repo: Repo, form: str) -> None:
+    assert failures(repo, minimal(repo, form.format(tag="QUESTION"))) == []
+
+
+@pytest.mark.parametrize("form", TAG_FORMS)
+def test_f1_unknown_tag_in_every_form_fails_e2(repo: Repo, form: str) -> None:
+    assert rules(failures(repo, minimal(repo, form.format(tag="HIGH")))) == ["E2"]
+
+
+@pytest.mark.parametrize(
+    "line", ["[NOTE]: https://example.invalid/x", "[MAJOR]: <https://example.invalid/x>"]
+)
+def test_f1_link_reference_definition_is_not_a_tag(repo: Repo, line: str) -> None:
+    assert failures(repo, minimal(repo, line)) == []
+
+
+
+
 def test_e3_finding_without_a_citation_fails(repo: Repo) -> None:
     text = repo.good().replace("`tests/test_tools.py:1-2` covers", "the test covers")
     assert rules(failures(repo, text)) == ["E3"]

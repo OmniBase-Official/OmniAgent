@@ -26,9 +26,12 @@ network and no model, and it never executes or evaluates review text. It prints 
 
 ## How to write a review the checker can read
 
-- A **finding** is a line that starts (after an optional list marker) with `[BLOCKER]`, `[MAJOR]`,
-  `[MINOR]` or `[QUESTION]`. It runs until the next finding, a heading, the `QA:` line, or a blank
-  line followed by a line indented no deeper than the tag.
+- A **finding** is a line that starts with `[BLOCKER]`, `[MAJOR]`, `[MINOR]` or `[QUESTION]`,
+  optionally after quote marks (`>`), a heading mark (`#` to `######`), a list marker (`-`, `*`,
+  `+`, `1.`, `1)`) and bold (`**`), in that order, and optionally followed by a colon. Only a link
+  (`[X](...)`) and a link reference definition (`[X]: https://...`) are not tags. A finding runs
+  until the next finding, a heading, the `QA:` line, or a blank line followed by a line indented no
+  deeper than the tag.
 - A **citation** is `path:line` or `path:start-end` (an optional `:column` is ignored), written as
   a whole inline code span (`` `tools.py:42` ``) or as a bare word that looks like a path (it holds
   a `/` or a known extension such as `.py`, `.md`, `.toml`). Paths are repository-relative with

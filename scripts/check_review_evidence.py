@@ -88,8 +88,11 @@ KNOWN_EXTENSIONS = frozenset(
 )
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
+# A tag may follow quote marks, a heading mark, a list marker and bold, and may be followed by a
+# colon. Only a link, [X](...), or a link reference definition, [X]: <scheme>://..., is not one.
 TAG = re.compile(
-    r"^[ \t]*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?\[(?P<tag>[A-Z][A-Z_-]{1,15})\](?![(:])"
+    r"^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
+    r"\[(?P<tag>[A-Z][A-Z_-]{1,15})\](?!\(|:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
 )
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 QA_START = re.compile(r"^[ \t>*_-]*QA:")
