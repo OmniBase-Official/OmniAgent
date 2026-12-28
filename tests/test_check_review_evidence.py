@@ -260,6 +260,17 @@ def test_e2_markdown_link_and_checkbox_are_not_tags(repo: Repo) -> None:
     assert failures(repo, text) == []
 
 
+@pytest.mark.parametrize("line", ["[NOTE]: ./docs/x.md", "# [WIP] draft", "[TODO]: tidy later"])
+def test_r5_bracketed_word_that_is_no_severity_is_not_a_tag(repo: Repo, line: str) -> None:
+    assert failures(repo, repo.good() + f"\n{line}\n") == []
+
+
+@pytest.mark.parametrize("lead", ["Reviewing", "The diff ends in"])
+def test_r5_head_named_after_any_word_satisfies_e1(repo: Repo, lead: str) -> None:
+    text = repo.good().replace(f"# Review of {repo.head}", f"# {lead} {repo.head}")
+    assert failures(repo, text) == []
+
+
 # --------------------------------------------------------------------------- E3 finding cites
 
 

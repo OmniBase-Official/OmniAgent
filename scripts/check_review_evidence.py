@@ -40,6 +40,11 @@ MAX_REV = 256
 MAX_SHORT_SHA = 12  # git prints 7 to 12 characters; such a word is read as a SHA anywhere
 
 SEVERITY = ("BLOCKER", "MAJOR", "MINOR", "QUESTION")
+# A line-start tag that is one of these fails E2; any other bracketed word is not a tag at all.
+OTHER_SEVERITIES = frozenset(
+    {"CRITICAL", "HIGH", "MEDIUM", "MED", "LOW", "NIT", "NITPICK", "BLOCKING", "SEVERE",
+     "IMPORTANT", "TRIVIAL", "WARNING", "WARN", "ERROR", "INFO"}
+)
 LABELS = ("MEASURED", "RECORDED", "REPORTED", "UNVERIFIED")
 OTHER_LABELS = re.compile(r"\b(?:VERIFIED|CONFIRMED|PROVEN|TESTED|VALIDATED|CHECKED)\b")
 LABEL = re.compile(r"\b(" + "|".join(LABELS) + r")\b")
@@ -351,6 +356,14 @@ def split_lines(text: str) -> list[str]:
     return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
+def severity_tag(line: str) -> str | None:
+    """The line-start tag of ``line`` when it names a severity: one of the four or another."""
+    match = TAG.match(line)
+    if match and (match["tag"] in SEVERITY or match["tag"] in OTHER_SEVERITIES):
+        return match["tag"]
+    return None  # [NOTE], [WIP], [TODO] and the like are no severity: plain prose
+
+
 def parse(text: str) -> Parsed:
     lines = split_lines(text)
     prose: dict[int, str] = {}
@@ -381,13 +394,13 @@ def parse(text: str) -> Parsed:
     blank_before = False
     for number, line in enumerate(lines, 1):
         in_prose = number in prose
-        tag = TAG.match(line) if in_prose else None
-        if tag and tag["tag"] not in SEVERITY:
-            unknown.append((number, tag["tag"]))
+        tag = severity_tag(line) if in_prose else None
+        if tag and tag not in SEVERITY:
+            unknown.append((number, tag))
             current = None
             continue
         if tag:
-            current = Finding(number, tag["tag"], [number])
+            current = Finding(number, tag, [number])
             findings.append(current)
             indent = len(line) - len(line.lstrip())
             blank_before = False
@@ -714,6 +727,7 @@ class Names:
     paths: dict[str, tuple[int, str]] = field(default_factory=dict)
     words: dict[str, tuple[int, str]] = field(default_factory=dict)
     test_ids: list[tuple[int, str, str, str]] = field(default_factory=list)
+    hex_words: set[str] = field(default_factory=set)  # for E1 only: any context
 
 
 def collect_names(parsed: Parsed) -> Names:
@@ -721,6 +735,8 @@ def collect_names(parsed: Parsed) -> Names:
     for number, line in parsed.prose.items():
         for token in shas_on(line):
             names.shas.setdefault(token, number)
+        unspanned = SPAN.sub(lambda match: f" {match.group(1)} ", line)
+        names.hex_words.update(w for w in HEX_WORD.findall(unspanned) if mixed_hex(w))
         for span in spans(line):
             if any(char.isspace() for char in span) or citation(span) or SHA.fullmatch(span):
                 continue
@@ -798,6 +814,7 @@ def names_within_cap(parsed: Parsed) -> Names:
         ("paths", len(names.paths)),
         ("names", len(names.words)),
         ("test ids", len({(path, name) for _, path, name, _ in names.test_ids})),
+        ("hex words", len(names.hex_words)),
     )
     for kind, count in counts:
         if count > MAX_NAMES:
@@ -808,15 +825,15 @@ def names_within_cap(parsed: Parsed) -> Names:
 
 def check_names(checker: Checker, names: Names) -> None:
     """E1 and E6: SHAs, paths, branches, identifiers and test ids exist at the reviewed commits."""
-    check_shas(checker, names.shas)
+    check_shas(checker, names.shas, names.hex_words)
     check_paths(checker, names.paths)
     check_test_ids(checker, names.test_ids)
     check_words(checker, names.words)
 
 
-def check_shas(checker: Checker, shas: dict[str, int]) -> None:
+def check_shas(checker: Checker, shas: dict[str, int], hex_words: set[str]) -> None:
     git = checker.git
-    answers = git.batch_check(shas)
+    answers = git.batch_check({*shas, *hex_words})
     revs = [checker.head, checker.base] if checker.base_is_commit else [checker.head]
     history = git.history(revs)
     named_head = False
@@ -829,6 +846,11 @@ def check_shas(checker: Checker, shas: dict[str, int]) -> None:
         named_head = named_head or sha == checker.head
         if kind == "commit" and sha not in history:
             checker.fail(number, "E6", "commit is not in the reviewed history", token)
+    # E1: any hex word that resolves to HEAD names it, whatever comes before it.
+    named_head = named_head or any(
+        not isinstance(answer, str) and answer[0] == checker.head
+        for answer in (answers.get(word, "missing") for word in hex_words)
+    )
     if not named_head:
         checker.fail(0, "E1", f"review never names the reviewed head commit {checker.head[:12]}")
 

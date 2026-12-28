@@ -18,7 +18,7 @@ python scripts/check_review_evidence.py REVIEW.md --commit SHA      # SHA agains
 Exit 0: every enforced rule holds. Exit 1: one line per failed claim, `line N: E<k> <why>:
 "<snippet>"`, cut at 50 lines, each line at most about 200 characters, ASCII only, control and
 format characters shown as `?`. Exit 2: a usage, input or git error (the review is over 256 KiB,
-not UTF-8, unreadable, names more than 500 distinct SHAs, paths, identifiers or test ids, the
+not UTF-8, unreadable, names more than 500 distinct SHAs, paths, identifiers, test ids or hex words, the
 range changes a file whose name is not UTF-8, or the range does not name two commits). The name cap refuses the whole review; it never skips a name.
 
 The checker reads git objects at BASE and HEAD only (`git cat-file`, `git grep` on a commit,
@@ -63,8 +63,8 @@ network and no model, and it never executes or evaluates review text. It prints 
 
 | Id | Rule | Enforced? |
 | --- | --- | --- |
-| E1 | The review names the HEAD commit it reviewed, as a SHA or a prefix of one, in a SHA context. | Enforced |
-| E2 | A bracketed capital word at the start of a line is one of the four section 4 tags; `[HIGH]`, `[NIT]`, `[CRITICAL]` and the like fail. | Enforced |
+| E1 | The review names the HEAD commit it reviewed: some mixed hex word of 7 to 40 characters, in prose or a span and after any word, resolves to HEAD. | Enforced |
+| E2 | A line-start tag that names a severity is one of the four section 4 tags. These fail: `CRITICAL`, `HIGH`, `MEDIUM`, `MED`, `LOW`, `NIT`, `NITPICK`, `BLOCKING`, `SEVERE`, `IMPORTANT`, `TRIVIAL`, `WARNING`, `WARN`, `ERROR` and `INFO`. Any other bracketed word, such as `[NOTE]`, `[WIP]` or `[TODO]`, is not a tag and is read as prose. | Enforced |
 | E3 | Every `[BLOCKER]`, `[MAJOR]` and `[MINOR]` finding carries at least one citation. `[QUESTION]` may carry none. | Enforced |
 | E4 | Every citation anywhere in the review names a file at HEAD or BASE, and its lines exist in that file at HEAD or at BASE (a line the diff removed is at BASE). `..` and `.` segments, absolute paths, drive letters, UNC paths, backslashes and colons in the path are refused before git is asked. | Enforced |
 | E5 | Every fenced block that is not a `suggestion` or an output block appears line by line (indentation and trailing spaces ignored, `...` lines skipped, in order) in one file at HEAD or BASE, taken from the files the range changes and the files the review cites. | Enforced |
