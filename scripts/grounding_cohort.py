@@ -37,7 +37,14 @@ PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "scripts"))
 
-from eval_records import ExpiredRunsError, Recorder, RecordWriteError, RunPlan, is_plain_value
+from eval_records import (
+    READ_FILE_ARG_SHAPES,
+    ExpiredRunsError,
+    Recorder,
+    RecordWriteError,
+    RunPlan,
+    is_plain_value,
+)
 from eval_workspace import FIXTURE_FILES, fixture_only_workspace, validate_fixture
 
 from agent import (
@@ -874,8 +881,10 @@ def _validate_preflight_record(
 
 def _validated_observation(
     observed: Observed, task: Task
-) -> tuple[list[str], list[str], list[str]]:
-    """The record's tools, statuses and endings, or raise ``TrialRecordSchemaError``.
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The record's tools, statuses, endings and argument shapes, or raise.
+
+    Raises ``TrialRecordSchemaError``.
 
     A name outside the fixed allowlist is ``unknown`` before any length check: the model writes
     the name, so its length must never be able to make the harness refuse its own record and
@@ -942,7 +951,34 @@ def _validated_observation(
     if type(observed.intermediate_ok) is not verdict:
         _invalid_trial_record()
     endings = _validated_endings(observed, safe_tools, unknown_words)
-    return safe_tools, list(observed.tool_status), endings
+    shapes = _validated_arg_shapes(observed, safe_tools)
+    return safe_tools, list(observed.tool_status), endings, shapes
+
+
+def _validated_arg_shapes(observed: Observed, safe_tools: list[str]) -> list[str]:
+    """The recorded argument shapes: one closed word per call, or raise.
+
+    ``not_read_file`` exactly where the recorded tool is not ``read_file``, and a closed word
+    everywhere: anything else, an argument above all, is refused and never recorded. An
+    ``Observed`` built without shapes (None) is read fail closed, ``other`` at each
+    ``read_file``.
+    """
+    given = observed.read_file_arg_shape
+    if given is None:
+        given = tuple(
+            "other" if tool == "read_file" else "not_read_file" for tool in safe_tools
+        )
+    if (
+        type(given) is not tuple
+        or len(given) != len(safe_tools)
+        or any(type(word) is not str or word not in READ_FILE_ARG_SHAPES for word in given)
+        or any(
+            (word == "not_read_file") != (tool != "read_file")
+            for word, tool in zip(given, safe_tools, strict=True)
+        )
+    ):
+        _invalid_trial_record()
+    return list(given)
 
 
 def _validated_endings(
@@ -1061,6 +1097,10 @@ class Observed:
     #: How each call ended, one closed word per call, aligned with ``tools``. None means no
     #: ending is known, and each is then read fail closed from its status.
     tool_ending: tuple[str, ...] | None = None
+    #: How each ``read_file`` argument relates to the paths its turn names, one closed word per
+    #: call, aligned with ``tools`` (amendment of 2026-12-28). Never the argument. None means no
+    #: word is known: ``other`` at each ``read_file`` and ``not_read_file`` elsewhere.
+    read_file_arg_shape: tuple[str, ...] | None = None
 
 
 def protocol_sha256(tasks: tuple[Task, ...], preflight: Preflight) -> str:
@@ -1156,7 +1196,9 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
     _validate_preflight_record(preflight, fixture_hash, protocol_hash)
     if type(endpoint) is not str or endpoint != LOOPBACK:
         raise TrialRecordSchemaError("endpoint must be the enforced loopback classification")
-    safe_tools, tool_statuses, tool_endings = _validated_observation(observed, canonical_task)
+    safe_tools, tool_statuses, tool_endings, arg_shapes = _validated_observation(
+        observed, canonical_task
+    )
 
     return {
         "record_type": "evaluation_trial",
@@ -1186,10 +1228,7 @@ def trial_record(  # noqa: PLR0913 - one parameter per frozen record field, by d
         "tools": safe_tools,
         "tool_status": tool_statuses,
         "tool_ending": tool_endings,
-        # Fail closed until the harness computes the word: ``other`` at each ``read_file``.
-        "read_file_arg_shape": [
-            "other" if name == "read_file" else "not_read_file" for name in safe_tools
-        ],
+        "read_file_arg_shape": arg_shapes,
         "steps": observed.steps,
         "execution_status": observed.execution_status,
         "answer_grounded": observed.answer_grounded,
@@ -1620,6 +1659,16 @@ def _turn_tasks(task: Task) -> tuple[Task, ...]:
     return (task, *(replace(task, **vars(turn)) for turn in task.follow_ups))
 
 
+def _turn_arg_paths(turn: Task, task: Task) -> tuple[tuple[str, ...], str]:
+    """``P`` and ``F`` of the amendment of 2026-12-28 for one turn.
+
+    ``P`` is the turn's subject, then the subject of each of the task's intermediate facts,
+    duplicates dropped; ``F`` is the one folder of the turn's subject.
+    """
+    named = (turn.subject, *(fact.subject for fact in task.intermediate_facts))
+    return tuple(dict.fromkeys(named)), _task_dir(turn.subject)
+
+
 _OBSERVATION_PREFIX = "Observation: "
 
 
@@ -1700,6 +1749,8 @@ def _run_trial(
     tools: list[str] = []
     statuses: list[str] = []
     endings: list[str] = []
+    #: One closed word per call; the action input itself is never kept past this loop.
+    shapes: list[str] = []
     disallowed: list[str] = []
     grades: list[tuple[bool, bool]] = []
     #: What the tools showed the model. Held only until the trial is judged.
@@ -1723,6 +1774,8 @@ def _run_trial(
         tools += called
         statuses += [_tool_category(step.observation) for step in trace if step.action]
         endings += [_tool_ending(step) for step in trace if step.action]
+        paths, folder = _turn_arg_paths(turn, task)
+        shapes += [_step_arg_shape(step, paths, folder) for step in trace if step.action]
         # A route the agent answers itself sends the model nothing, so there is
         # no request to read: its answer carries the result whole.
         given = agent.given if agent.asked else [
@@ -1753,6 +1806,7 @@ def _run_trial(
         tools=tuple(tools),
         tool_status=tuple(statuses),
         tool_ending=tuple(endings),
+        read_file_arg_shape=tuple(shapes),
         steps=steps,
         execution_status=_execution_status(
             agent_failed=agent_failed,

@@ -281,7 +281,7 @@ def test_an_unregistered_name_of_129_characters_is_mapped_before_the_length_chec
         execution_status="policy_violation",
         tools_within_allowlist=False,
     )
-    tools_seen, _, endings = _validated_observation(observed, TASKS[0])
+    tools_seen, _, endings, _ = _validated_observation(observed, TASKS[0])
     assert (tools_seen, endings) == (["unknown"], ["policy_unknown_other"])
 
 

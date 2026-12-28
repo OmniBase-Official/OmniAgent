@@ -208,7 +208,7 @@ def test_the_harness_records_the_word_in_place_of_the_placeholder(
     row: int, raw: str, word: str
 ) -> None:
     del row
-    tools_seen, statuses, endings = _validated_observation(_unknown(raw), TASKS[0])  # type: ignore[arg-type]
+    tools_seen, statuses, endings, _ = _validated_observation(_unknown(raw), TASKS[0])  # type: ignore[arg-type]
     assert (tools_seen, statuses, endings) == (["unknown"], ["error"], [word])
 
 
@@ -263,7 +263,8 @@ def test_unknown_next_to_none_is_an_undispatched_action_not_an_invalid_record() 
     unregistered tool, and that step is recorded with ending ``none``.
     """
     observed = _unknown("summarize", "none", "none")
-    assert _validated_observation(observed, TASKS[0]) == (["unknown"], ["none"], ["none"])  # type: ignore[arg-type]
+    validated = _validated_observation(observed, TASKS[0])  # type: ignore[arg-type]
+    assert validated == (["unknown"], ["none"], ["none"], ["not_read_file"])
 
 
 def test_an_unregistered_name_in_the_forced_final_reply_does_not_stop_the_cohort(
