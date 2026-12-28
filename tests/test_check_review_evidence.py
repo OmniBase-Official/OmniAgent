@@ -730,6 +730,15 @@ def test_f6_git_launches_do_not_grow_with_distinct_bogus_citations(
     assert git_launches(repo, review(40), monkeypatch) == git_launches(repo, review(5), monkeypatch)
 
 
+def test_f6_git_launches_do_not_grow_with_distinct_named_paths(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def review(count: int) -> str:
+        return repo.good() + "".join(f"\nAlso `pkg/named_{n}.py`.\n" for n in range(count))
+
+    assert git_launches(repo, review(40), monkeypatch) == git_launches(repo, review(5), monkeypatch)
+
+
 def test_f6_git_launches_do_not_grow_with_distinct_real_files(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
