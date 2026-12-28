@@ -35,6 +35,7 @@ from tests.records_support import (
     evaluation_line,
     evaluation_line_v1,
     evaluation_line_v2,
+    fitted_arg_shapes,
     make_repo,
     plan,
     records_root,
@@ -79,7 +80,7 @@ def freeze(**overrides: object) -> cr.Freeze:
 
 
 def base_line(  # noqa: PLR0913 - the task's fields, its repeat and the schema version
-    number: int, task_id: str, category: str, variant: str, repeat: int, *, version: int = 2
+    number: int, task_id: str, category: str, variant: str, repeat: int, *, version: int = 3
 ) -> Line:
     """A correct trial of its category, the same answer in every repeat."""
     turns = 1 + (FOLLOW_UPS[variant] if category == "multi-turn" else 0)
@@ -111,21 +112,37 @@ def write_run(  # noqa: PLR0913 - one knob per thing a test changes
     finish: dict[str, object] | None = None,
     finished: bool = True,
 ) -> tuple[Path, Path, str]:
-    """Write a 36-trial schema version 2 run through the real writer.
+    """Write a 36-trial schema version 3 run through the real writer.
 
-    ``change`` edits or drops each line. Reporter v2 reads version 2 runs only, so the writer,
-    which writes version 3 since ruling 272, is held at version 2.
+    ``change`` edits or drops each line. Reporter v3 reads version 3 runs only.
+    """
+    return _write_run(
+        tmp_path,
+        change=change,
+        plan_overrides=plan_overrides,
+        observer=observer,
+        withheld=withheld,
+        finish=finish,
+        finished=finished,
+        version=3,
+    )
+
+
+def write_run_v2(tmp_path: Path, *, change: Change | None = None) -> tuple[Path, Path, str]:
+    """Write a 36-trial schema version 2 run, as run 3 was: the writer is held at version 2.
+
+    Reporter v3 refuses such a run; the reporter frozen for version 2 reads it.
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(eval_records, "SCHEMA_VERSION", 2)
         return _write_run(
             tmp_path,
             change=change,
-            plan_overrides=plan_overrides,
-            observer=observer,
-            withheld=withheld,
-            finish=finish,
-            finished=finished,
+            plan_overrides=None,
+            observer="real",
+            withheld=(),
+            finish=None,
+            finished=True,
             version=2,
         )
 
@@ -233,7 +250,8 @@ def fitted_endings(line: Line) -> list[str]:
 def where(task_id: str, on: int | None = None, /, **values: object) -> Change:
     """Change the lines of one task (repeat ``on``, or all three).
 
-    Changing ``tools`` or ``tool_status`` without ``tool_ending`` refits the endings.
+    Changing ``tools`` or ``tool_status`` without ``tool_ending`` refits the endings, and
+    changing ``tools`` without ``read_file_arg_shape`` refits a version 3 line's shapes.
     """
 
     def change(line: Line) -> Line:
@@ -241,6 +259,12 @@ def where(task_id: str, on: int | None = None, /, **values: object) -> Change:
             line.update(values)
             if ("tools" in values or "tool_status" in values) and "tool_ending" not in values:
                 line["tool_ending"] = fitted_endings(line)
+            if (
+                "read_file_arg_shape" in line
+                and "tools" in values
+                and "read_file_arg_shape" not in values
+            ):
+                line["read_file_arg_shape"] = fitted_arg_shapes(line["tools"])
         return line
 
     return change
@@ -643,8 +667,16 @@ def test_the_caveat_is_printed_under_every_table(tmp_path: Path) -> None:
     lines = report.lines
     assert lines.count(cr.CAVEAT[0]) == 4
     assert _caveat_after(report, next(i for i, x in enumerate(lines) if x.startswith("  unattr")))
-    # The metrics end with M7d's two descriptive lines (proposal A 3.2, ruling 267).
-    assert _caveat_after(report, next(i for i, x in enumerate(lines) if x.startswith(RULE_B_HEAD)))
+    # The metrics end with M7d's two descriptive lines (proposal A 3.2, ruling 267), then the
+    # read_file argument-shape counts (ruling 272): a head and its continuation lines, each.
+    rule_b = next(i for i, x in enumerate(lines) if x.startswith(RULE_B_HEAD))
+    shapes = rule_b + 1
+    assert lines[shapes].startswith("      read_file calls by argument shape:")
+    last = shapes
+    while lines[last + 1].startswith(("      read_file calls ending ", "        ")):
+        last += 1
+    assert last > shapes
+    assert _caveat_after(report, last)
     assert _caveat_after(report, lines.index("per-task repeat pattern:") + 12)
     assert _caveat_after(report, next(i for i, x in enumerate(lines) if x.startswith("  T8 ")))
     (tmp_path / "stopped").mkdir()
@@ -1021,9 +1053,9 @@ def test_the_v2_words_are_the_schemas_own() -> None:
         "policy_unknown_near",
         "policy_unknown_other",
     )
-    # Reporter v2 reads the run-3 schema; the writer moved to version 3 (ruling 272).
-    assert cr.SCHEMA_VERSION_READ == 2
-    assert eval_records.SCHEMA_VERSION == 3
+    assert cr.SCHEMA_VERSION_READ == eval_records.SCHEMA_VERSION == 3
+    assert set(cr.ARG_SHAPE_WORDS) == eval_records.READ_FILE_ARG_SHAPES
+    assert len(cr.ARG_SHAPE_WORDS) == 13
 
 
 def test_the_outcome_table_has_a_tool_fault_column(tmp_path: Path) -> None:
@@ -1248,11 +1280,11 @@ def test_t1_fires_on_unknown_that_ran_even_when_its_ending_says_refused(tmp_path
 
 
 def test_a_schema_version_1_run_is_refused_before_any_table(tmp_path: Path) -> None:
-    """Proposal A 3.2 and ruling 267 (2): reporter v2 never reads a version 1 run."""
+    """Proposal A 3.2 and ruling 267 (2): reporter v3 never reads a version 1 run."""
     repo, root, run_id = write_run_v1(tmp_path)
     assert eval_records.read_run(root / run_id).manifest["schema_version"] == 1
     report = cr.build_report(root, run_id, freeze(), repository=repo)
-    assert report.lines == ("the run is not schema version 2",)
+    assert report.lines == ("the run is not schema version 3",)
     assert report.exit_code == cr.EXIT_UNREADABLE
     assert not report.complete
 
@@ -1264,7 +1296,29 @@ def test_the_command_line_refuses_a_schema_version_1_run_with_exit_2(
     path = tmp_path / "freeze.json"
     path.write_text(json.dumps(_freeze_json(freeze())), encoding="utf-8")
     assert cr.main([run_id, str(path)], repository=repo) == cr.EXIT_UNREADABLE
-    assert capsys.readouterr().out == "the run is not schema version 2\n"
+    assert capsys.readouterr().out == "the run is not schema version 3\n"
+
+
+def test_a_schema_version_2_run_gets_the_one_line_refusal(tmp_path: Path) -> None:
+    """Ruling 272, question 3, answer A: reporter v3 reads schema version 3 only."""
+    repo, root, run_id = write_run_v2(tmp_path)
+    reading = eval_records.read_run(root / run_id)
+    assert reading.manifest["schema_version"] == 2
+    assert reading.complete
+    report = cr.build_report(root, run_id, freeze(), repository=repo)
+    assert report.lines == ("the run is not schema version 3",)
+    assert report.exit_code == cr.EXIT_UNREADABLE
+    assert not report.complete
+
+
+def test_the_command_line_refuses_a_schema_version_2_run_with_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, _, run_id = write_run_v2(tmp_path)
+    path = tmp_path / "freeze.json"
+    path.write_text(json.dumps(_freeze_json(freeze())), encoding="utf-8")
+    assert cr.main([run_id, str(path)], repository=repo) == cr.EXIT_UNREADABLE
+    assert capsys.readouterr().out == "the run is not schema version 3\n"
 
 
 def test_m6a_a_tool_fault_is_undetermined(tmp_path: Path) -> None:

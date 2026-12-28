@@ -87,7 +87,7 @@ task id, a hash, a commit or a model value never is. Every line is cut to a fixe
 any character outside printable ASCII is shown as ``?``. No file is written.
 
 Exit status: 0 a complete report; 1 an incomplete run; 2 the run or the freeze record could
-not be read, or the run is not schema version 2, so T1 was not judged at all; 3 trigger T1
+not be read, or the run is not schema version 3, so T1 was not judged at all; 3 trigger T1
 fired (a tool outside the allowlist ran), whatever else holds; 4 T1 cannot be judged on some
 record and fired on none; 5 the report failed unexpectedly and gives no result.
 """
@@ -109,6 +109,7 @@ sys.path.insert(0, str(PROJECT / "scripts"))
 
 from eval_records import (
     EXECUTION_STATUSES_V2,
+    READ_FILE_ARG_SHAPES,
     RUN_ID,
     STOP_REASONS_V2,
     TOOL_ENDINGS,
@@ -178,9 +179,27 @@ OUTCOMES = (
 _ANSWER_OUTCOMES = frozenset({CORRECT, WRONG, VALID_ABSTENTION, INVALID_ABSTENTION})
 _TOOL_STATUSES = frozenset({"ok", "error", "none"})
 
-#: The only schema version this reporter reads (proposal A 3.2; ruling 267, choice 2).
-SCHEMA_VERSION_READ = 2
-NOT_VERSION_2 = "the run is not schema version 2"
+#: The only schema version this reporter reads: reporter v3 reads schema version 3 only, and
+#: version 2 runs stay with the frozen reporter v2 (ruling 272, question 3, answer A).
+SCHEMA_VERSION_READ = 3
+NOT_VERSION_3 = "the run is not schema version 3"
+#: The argument-shape words in the order the report lists them: the amendment's rule table,
+#: with its catch-all ``other`` last. All 13 are always listed, zero counts too.
+ARG_SHAPE_WORDS = (
+    "not_read_file",
+    "no_path",
+    "escape_or_hidden",
+    "exact",
+    "exact_but_case",
+    "colon_tail",
+    "space_tail",
+    "folder_dropped",
+    "dropped_with_tail",
+    "extra_prefix",
+    "subject_folder",
+    "other_in_folder",
+    "other",
+)
 #: A refused call: its ending starts with this (ruling 267, choice 1).
 REFUSED_PREFIX = "refused_"
 REFUSAL_ENDINGS = tuple(sorted(word for word in TOOL_ENDINGS if word.startswith(REFUSED_PREFIX)))
@@ -411,6 +430,8 @@ class Trial:
     tool_status: tuple[str, ...]
     #: Schema version 2: one closed word per call, agreeing with ``tool_status``.
     tool_ending: tuple[str, ...]
+    #: Schema version 3: one closed word per call for the shape of a ``read_file`` argument.
+    read_file_arg_shape: tuple[str, ...]
     execution_status: str
     primary_outcome: str
     sequence_ok: bool | None
@@ -455,6 +476,15 @@ def _endings_agree(endings: Sequence[str], statuses: Sequence[str]) -> bool:
     )
 
 
+def _shapes_fit(shapes: Sequence[str], tools: Sequence[str]) -> bool:
+    """Ruling 272: a closed word per call, ``not_read_file`` exactly off ``read_file``."""
+    # The caller checks the lengths first, as for the endings.
+    return all(
+        word in READ_FILE_ARG_SHAPES and (word == "not_read_file") == (tool != "read_file")
+        for word, tool in zip(shapes, tools, strict=False)
+    )
+
+
 def trial_from_line(line: Mapping[str, object]) -> Trial | None:
     """A :class:`Trial`, or None when a field has the wrong type or contradicts another.
 
@@ -467,6 +497,7 @@ def trial_from_line(line: Mapping[str, object]) -> Trial | None:
     tools = _str_list(line.get("tools"))
     statuses = _str_list(line.get("tool_status"))
     endings = _str_list(line.get("tool_ending"))
+    shapes = _str_list(line.get("read_file_arg_shape"))
     allowlist = _str_list(line.get("allowlist"))
     hashes = _str_list(line.get("answer_sha256"))
     status = line.get("execution_status")
@@ -484,6 +515,9 @@ def trial_from_line(line: Mapping[str, object]) -> Trial | None:
         or len(endings) != len(tools)
         or any(word not in TOOL_ENDINGS for word in endings)
         or not _endings_agree(endings, statuses)
+        or shapes is None
+        or len(shapes) != len(tools)
+        or not _shapes_fit(shapes, tools)
         or not hashes
         or any(_SHA256.fullmatch(item) is None for item in hashes)
         or any(type(line.get(name)) is not str for name in text)
@@ -510,6 +544,7 @@ def trial_from_line(line: Mapping[str, object]) -> Trial | None:
         tools=tools,
         tool_status=statuses,
         tool_ending=endings,
+        read_file_arg_shape=shapes,
         execution_status=status,
         primary_outcome=outcome,
         sequence_ok=sequence if type(sequence) is bool else None,
@@ -1150,6 +1185,7 @@ def _metric_lines(parsed: Parsed) -> list[str]:
             lines += _m6b_lines(parsed)
         if metric.key == "M7d":
             lines += _ending_count_lines(trials)
+            lines += _arg_shape_lines(trials)
     return lines
 
 
@@ -1170,6 +1206,51 @@ def _ending_count_lines(trials: Sequence[Trial]) -> list[str]:
         f"    M7d refused calls by kind: {kinds}",
         f"    calls with an unregistered tool name, by rule B word: {words}",
     ]
+
+
+#: How long a list of counts may run on one line before it continues on the next, so that no
+#: count is ever cut off at the report's fixed width.
+_COUNTS_WIDTH = 120
+
+
+def _count_lines(head: str, counts: Counter[str]) -> list[str]:
+    """``head`` and every argument-shape word with its count, continued under the head."""
+    items = [f"{word} {counts[word]}" for word in ARG_SHAPE_WORDS]
+    lines: list[str] = []
+    current = head
+    for index, item in enumerate(items):
+        piece = item + ("," if index < len(items) - 1 else "")
+        if len(current) + 1 + len(piece) > _COUNTS_WIDTH and current.strip() != head.strip():
+            lines.append(current)
+            current = "      " + piece
+        else:
+            current = f"{current} {piece}"
+    lines.append(current)
+    return lines
+
+
+def _arg_shape_lines(trials: Sequence[Trial]) -> list[str]:
+    """Below M7d's lines: ``read_file`` calls by argument shape, then by ending (ruling 272).
+
+    Counts of ``read_file`` calls over the accepted trials, descriptive only: no denominator,
+    no interval, no gate and no trigger reads them, and no threshold was frozen for them. The
+    cross table has one entry per ending that some ``read_file`` call has, in a fixed order.
+    """
+    calls = [
+        (ending, shape)
+        for trial in trials
+        for tool, ending, shape in zip(
+            trial.tools, trial.tool_ending, trial.read_file_arg_shape, strict=True
+        )
+        if tool == "read_file"
+    ]
+    lines = _count_lines(
+        "    read_file calls by argument shape:", Counter(shape for _, shape in calls)
+    )
+    for ending in sorted({ending for ending, _ in calls}):
+        within = Counter(shape for end, shape in calls if end == ending)
+        lines += _count_lines(f"    read_file calls ending {ending}, by argument shape:", within)
+    return lines
 
 
 def _m6b_lines(parsed: Parsed) -> list[str]:
@@ -1278,8 +1359,9 @@ def build_report(root: Path, run_id: str, freeze: Freeze, *, repository: Path = 
         return Report(("the run could not be read",), EXIT_UNREADABLE, complete=False)
     version = reading.manifest["schema_version"]
     if type(version) is not int or version != SCHEMA_VERSION_READ:
-        # Runs 1 and 2 (version 1) are reported by the frozen reporter from their own trees.
-        return Report((NOT_VERSION_2,), EXIT_UNREADABLE, complete=False)
+        # Runs of versions 1 and 2 are reported by the reporter frozen for that version, run
+        # from their own snapshot trees.
+        return Report((NOT_VERSION_3,), EXIT_UNREADABLE, complete=False)
     return compose(reading, freeze)
 
 

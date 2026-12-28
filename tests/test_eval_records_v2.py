@@ -567,8 +567,9 @@ def test_the_frozen_reporter_reports_a_version_1_run_and_reporter_v2_refuses_it(
     The repository the run lives in is given f158116's ``scripts/cohort_report.py`` and
     ``scripts/eval_records.py``, and the reporter runs in its own isolated interpreter, so it
     reads with the version 1 reader it was frozen with: it reports a clean version 1 run as
-    complete. This tree's reporter is reporter v2, which reads version 2 runs only, so it
-    refuses the same run with exit status 2 and one fixed line (ruling 267, choice 2).
+    complete. This tree's reporter is reporter v3, which reads version 3 runs only, so it
+    refuses the same run with exit status 2 and one fixed line (ruling 267, choice 2; ruling
+    272, question 3).
     """
     import hashlib  # noqa: PLC0415 - only this test hashes a blob
 
@@ -600,11 +601,11 @@ def test_the_frozen_reporter_reports_a_version_1_run_and_reporter_v2_refuses_it(
         timeout=120,
     )
 
-    import cohort_report  # noqa: PLC0415 - this tree's reporter v2, over the dual reader
+    import cohort_report  # noqa: PLC0415 - this tree's reporter v3, over the reader
 
     code = cohort_report.main([run_id, str(freeze_path)], repository=repo)
     today = capsys.readouterr().out
     assert frozen.returncode == 0
     assert "status: COMPLETE" in frozen.stdout.splitlines()
     assert code == cohort_report.EXIT_UNREADABLE == 2
-    assert today.splitlines() == ["the run is not schema version 2"]
+    assert today.splitlines() == ["the run is not schema version 3"]
