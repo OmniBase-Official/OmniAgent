@@ -572,6 +572,29 @@ def test_f3_hex_word_outside_a_sha_context_is_not_a_sha(repo: Repo, line: str) -
     assert failures(repo, repo.good() + f"\n{line}\n") == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The bug came in with 0bad1dea5.",
+        "See commit id 0bad1dea5.",
+        "Introduced by 0bad1dea5.",
+        "Fixed in 0bad1dea5 last week.",
+    ],
+)
+def test_r4_short_hex_word_in_any_phrasing_is_looked_up(repo: Repo, line: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{line}\n")) == ["E6"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Session id 0bad1dea5 again.", "The sha256 b02f067e3968 matches.", "A hash 0bad1dea5 here."],
+)
+def test_r4_short_hex_word_right_after_a_not_sha_word_is_not_a_sha(
+    repo: Repo, line: str
+) -> None:
+    assert failures(repo, repo.good() + f"\n{line}\n") == []
+
+
 # --------------------------------------------------------------------------- E7 run claims
 
 

@@ -47,13 +47,15 @@ network and no model, and it never executes or evaluates review text. It prints 
   `ps1` or `cmd` hold command output. Neither kind is checked as a quote. A line that is only `...`
   marks an elision. In a `diff` block, `-` lines are matched against BASE and `+` lines against HEAD.
 - A **SHA** is a word of 7 to 40 lowercase hex characters with at least one digit and one letter,
-  not joined by `-` to another word (so no UUID part), in a SHA context: it is a whole inline span,
-  or it touches `..` (a range such as `0bad1dea5..HEAD`), or one of the two words before it on its
-  line is `commit`, `commits`, `SHA`, `SHAs`, `head`, `base`, `tip`, `parent`, `at`, `onto`,
-  `review`, `reviewed` or ends in `-review`. It is never a SHA when one of those two words is
-  `sha256`, `sha-256`, `sha512`, `sha-512`, `hash`, `hashes`, `digest`, `uuid`, `session` or `id`,
-  and a 64-character sha256 is never one. Any other hex word is prose and is not checked; E1 needs
-  the head named in a SHA context, for example `Review of 1b43678bf3df` or `` at `1b43678` ``.
+  not joined by `-` to another word (so no UUID part). A word of 7 to 12 characters (the lengths git
+  prints) is a SHA wherever it stands, unless the word right before it is a not-SHA word. A longer
+  word is a SHA only in a SHA context: it is a whole inline span, or it touches `..` (a range such
+  as `0bad1dea5..HEAD`), or one of the two words before it on its line is `commit`, `commits`,
+  `SHA`, `SHAs`, `head`, `base`, `tip`, `parent`, `at`, `onto`, `review`, `reviewed` or ends in
+  `-review`; and it is not one when either of those two words is a not-SHA word. The not-SHA words
+  are `sha256`, `sha-256`, `sha512`, `sha-512`, `hash`, `hashes`, `digest`, `uuid`, `session` and
+  `id`, except `id` right after `commit`. A 64-character sha256 is never a SHA. Any other hex word
+  is prose and is not checked. Write a hash prefix right after `sha256` or `hash`.
 - Put file paths, branch names, functions and test ids in inline code spans; an inline span with a
   space in it is read as prose or a command, never as a name.
 

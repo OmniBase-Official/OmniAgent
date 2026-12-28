@@ -37,6 +37,7 @@ MAX_PATH = 4096
 MAX_LINES = 50
 MAX_SHOWN = 200
 MAX_REV = 256
+MAX_SHORT_SHA = 12  # git prints 7 to 12 characters; such a word is read as a SHA anywhere
 
 SEVERITY = ("BLOCKER", "MAJOR", "MINOR", "QUESTION")
 LABELS = ("MEASURED", "RECORDED", "REPORTED", "UNVERIFIED")
@@ -742,11 +743,26 @@ def mixed_hex(token: str) -> bool:
     return bool(re.search(r"[0-9]", token) and re.search(r"[a-f]", token))
 
 
-def in_sha_context(before: str, after: str, *, in_span: bool) -> bool:
-    """Whether a hex word with ``before`` and ``after`` around it on its line names a commit."""
-    words = re.findall(r"[a-z0-9][a-z0-9-]*", before.lower())[-2:]
-    if any(word in NOT_SHA_WORDS for word in words):
+def not_sha_word(words: list[str], index: int) -> bool:
+    """Whether ``words[index]`` rules a hex word out; ``id`` right after ``commit`` does not."""
+    if words[index] == "id" and index > 0 and words[index - 1] == "commit":
         return False
+    return words[index] in NOT_SHA_WORDS
+
+
+def in_sha_context(before: str, after: str, *, in_span: bool, short: bool) -> bool:
+    """Whether a hex word with ``before`` and ``after`` around it on its line names a commit.
+
+    A short word (7 to 12 characters, the lengths git prints) is a SHA unless the word right
+    before it is a not-SHA word; a longer one needs a SHA context and no not-SHA word among the
+    two words before it.
+    """
+    words = re.findall(r"[a-z0-9][a-z0-9-]*", before.lower())
+    if short:
+        return not (words and not_sha_word(words, len(words) - 1))
+    if any(not_sha_word(words, index) for index in range(max(len(words) - 2, 0), len(words))):
+        return False
+    words = words[-2:]
     if in_span or before.endswith("..") or after.startswith(".."):
         return True
     return any(word in SHA_WORDS or word.endswith("-review") for word in words)
@@ -758,12 +774,18 @@ def shas_on(line: str) -> list[str]:
         for match in SPAN.finditer(line)
         if HEX_WORD.fullmatch(match.group(1))
         and mixed_hex(match.group(1))
-        and in_sha_context(line[: match.start()], line[match.end() :], in_span=True)
+        and in_sha_context(
+            line[: match.start()],
+            line[match.end() :],
+            in_span=True,
+            short=len(match.group(1)) <= MAX_SHORT_SHA,
+        )
     ]
     masked = SPAN.sub(lambda match: " " * len(match.group(0)), line)
     for match in HEX_WORD.finditer(masked):
         before, after = masked[: match.start()], masked[match.end() :]
-        if mixed_hex(match.group(0)) and in_sha_context(before, after, in_span=False):
+        short = len(match.group(0)) <= MAX_SHORT_SHA
+        if mixed_hex(match.group(0)) and in_sha_context(before, after, in_span=False, short=short):
             found.append(match.group(0))
     return found
 
