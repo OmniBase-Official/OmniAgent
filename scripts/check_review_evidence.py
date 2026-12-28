@@ -17,6 +17,7 @@ capped at MAX_REVIEW_BYTES, must be UTF-8, and no file content is ever printed.
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import re
 import shutil
@@ -138,6 +139,9 @@ PROPOSING = frozenset(
      "needs", "make", "makes", "add", "change", "keep", "stay", "stays", "raise", "return"}
 )
 CLAUSE_BREAK = re.compile(r"[,;:!?]|\.\s")
+# E7 reads each sentence of a claim unit on its own: one label covers one sentence.
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+ABBREVIATIONS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "no."})
 LIST_ITEM = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+")
 # Quote marks, then an optional list marker and bold: what may come before a label or a Fix:.
 LINE_LEAD = r"^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
@@ -841,19 +845,19 @@ def check_words(checker: Checker, words: dict[str, tuple[int, str]]) -> None:
         checker.fail(number, "E6", "name does not occur at the reviewed commits", span)
 
 
-def claim_units(parsed: Parsed) -> list[tuple[int, int, str]]:
-    """Paragraphs and list items as (first line, last line, lines joined by spaces).
+def claim_units(parsed: Parsed) -> list[tuple[list[int], str]]:
+    """Paragraphs and list items as (their line numbers, their lines joined by spaces).
 
     A unit starts after a blank line, a fence or a QA line, and at a heading, a list item, a
     finding tag, an evidence label and a ``Fix:`` line; other prose lines continue the unit.
     """
-    units: list[tuple[int, int, str]] = []
+    units: list[tuple[list[int], str]] = []
     current: list[int] = []
 
     def close() -> None:
         if current:
             joined = " ".join(parsed.lines[n - 1].strip() for n in current)
-            units.append((current[0], current[-1], joined))
+            units.append((list(current), joined))
             current.clear()
 
     for number in range(1, len(parsed.lines) + 1):
@@ -870,6 +874,31 @@ def claim_units(parsed: Parsed) -> list[tuple[int, int, str]]:
             close()
     close()
     return units
+
+
+def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, str]]:
+    """``unit`` cut after each `.`, `!` or `?` that ends a sentence, outside inline spans and
+    not after an abbreviation, as (review line the sentence starts on, sentence)."""
+    masked = SPAN.sub(lambda match: "`" + "x" * (len(match.group(0)) - 2) + "`", unit)
+    cuts = [0]
+    for stop in SENTENCE_END.finditer(masked):
+        word = masked[: stop.end()].rsplit(maxsplit=1)[-1].lower()
+        if word not in ABBREVIATIONS:
+            cuts.append(stop.end())
+    cuts.append(len(unit))
+    # claim_units joins the stripped lines with one space: where each review line begins.
+    starts: list[tuple[int, int]] = []
+    offset = 0
+    for number in lines:
+        starts.append((offset, number))
+        offset += len(parsed.lines[number - 1].strip()) + 1
+    found: list[tuple[int, str]] = []
+    for begin, end in itertools.pairwise(cuts):
+        text = unit[begin:end].strip()
+        if text:
+            line = max(number for start, number in starts if start <= begin)
+            found.append((line, text))
+    return found
 
 
 def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
@@ -898,23 +927,26 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
                 "evidence label is not MEASURED, RECORDED, REPORTED or UNVERIFIED",
                 label,
             )
-    for first, last, text in claim_units(parsed):
-        prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
-        labels = set(LABEL.findall(prose))
-        claims = claims_a_run(prose, fix_unit=bool(FIX_START.match(text)))
-        if not claims and not labels & {"MEASURED", "RECORDED"}:
-            continue
-        if not labels:
-            checker.fail(first, "E7", "run claim carries no evidence label", text)
-            continue
-        if not labels & {"MEASURED", "RECORDED"}:
-            continue
-        commands = [span for span in spans(text) if not citation(span)]
-        masked = SPAN.sub("`x`", text)
-        output = bool(ARROW.search(masked)) or next_is_output(parsed, last, fence_starts)
-        if not commands or not output:
-            message = "MEASURED or RECORDED claim lacks a `command` and its output"
-            checker.fail(first, "E7", message, text)
+    for lines, unit in claim_units(parsed):
+        last = lines[-1]
+        fix_unit = bool(FIX_START.match(unit))
+        for first, text in sentences(parsed, lines, unit):
+            prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
+            labels = set(LABEL.findall(prose))
+            claims = claims_a_run(prose, fix_unit=fix_unit)
+            if not claims and not labels & {"MEASURED", "RECORDED"}:
+                continue
+            if not labels:
+                checker.fail(first, "E7", "run claim carries no evidence label", text)
+                continue
+            if not labels & {"MEASURED", "RECORDED"}:
+                continue
+            commands = [span for span in spans(text) if not citation(span)]
+            masked = SPAN.sub("`x`", text)
+            output = bool(ARROW.search(masked)) or next_is_output(parsed, last, fence_starts)
+            if not commands or not output:
+                message = "MEASURED or RECORDED claim lacks a `command` and its output"
+                checker.fail(first, "E7", message, text)
 
 
 def next_is_output(parsed: Parsed, number: int, fence_starts: dict[int, Fence]) -> bool:

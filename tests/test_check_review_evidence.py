@@ -658,6 +658,31 @@ def test_r1_run_result_after_fix_still_needs_a_label(repo: Repo, text: str) -> N
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RECORDED: `python -m ruff check .` -> clean. The full pytest run: 3890 passed.",
+        "MEASURED: `python -m ruff check .` -> clean. MEASURED: the suite is green.",
+    ],
+)
+def test_r2_each_run_claim_in_a_unit_needs_its_own_label(repo: Repo, text: str) -> None:
+    found = failures(repo, repo.good() + f"\n{text}\n")
+    assert rules(found) == ["E7"]
+    assert "ruff check" not in found[0].snippet
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MEASURED: `python -m ruff check .` -> clean. UNVERIFIED: pytest passes on Linux.",
+        "MEASURED: `python -m pytest -q` -> 3 passed. That is the whole suite.",
+        "UNVERIFIED: the gates pass, e.g. ruff is clean.",
+    ],
+)
+def test_r2_labelled_sentences_in_one_unit_pass(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
     fix = "  Fix: make the tests fail with exit code 2.\n"
     text = repo.good().replace("see `pkg/tools.py`.\n", "see `pkg/tools.py`.\n" + fix)
