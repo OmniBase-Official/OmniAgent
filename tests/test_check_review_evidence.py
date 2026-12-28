@@ -439,7 +439,7 @@ def test_e6_commit_outside_the_reviewed_history_fails(fresh: Repo) -> None:
     git(fresh.root, "add", "side.txt")
     git(fresh.root, "commit", "-q", "-m", "side")
     side = git(fresh.root, "rev-parse", "HEAD")
-    assert rules(failures(fresh, fresh.good() + f"\nAs in {side}.\n")) == ["E6"]
+    assert rules(failures(fresh, fresh.good() + f"\nAs in commit {side}.\n")) == ["E6"]
     assert failures(fresh, fresh.good() + f"\nThe base {fresh.base} is fine.\n") == []
 
 
@@ -506,6 +506,33 @@ def test_f2_cli_exits_2_with_a_bounded_line(repo: Repo, tmp_path: Path) -> None:
     assert done.stderr.strip() == (
         f"check_review_evidence: the review holds more than {cre.MAX_NAMES} distinct names to check"
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "See commit 0bad1dea5 for it.",
+        "Pinned `0bad1dea5` here.",
+        "Diff 0bad1dea5..HEAD here.",
+    ],
+)
+def test_f3_hex_word_in_a_sha_context_is_checked(repo: Repo, line: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{line}\n")) == ["E6"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sha256 before b02f067e3968d63d, after b02f067e3968d63d.",
+        "Session c055139b6061 started me.",
+        "UUID 550e8400-e29b-41d4.",
+        "Built at 550e8400-e29b-41d4-a716-446655440000.",
+        "The commit sha256 `b02f067e3968d63d` matches.",
+        "A sha256 of b02f067e3968d63dec6aebe6c66a91fb7a771a869f27a72621a991ee358d1c1c.",
+    ],
+)
+def test_f3_hex_word_outside_a_sha_context_is_not_a_sha(repo: Repo, line: str) -> None:
+    assert failures(repo, repo.good() + f"\n{line}\n") == []
 
 
 # --------------------------------------------------------------------------- E7 run claims

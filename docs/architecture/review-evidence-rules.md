@@ -41,20 +41,27 @@ network and no model, and it never executes or evaluates review text. It prints 
   proposed code; `console`, `output`, `text`, `log`, `shell`, `sh`, `bash`, `powershell`, `pwsh`,
   `ps1` or `cmd` hold command output. Neither kind is checked as a quote. A line that is only `...`
   marks an elision. In a `diff` block, `-` lines are matched against BASE and `+` lines against HEAD.
-- Write a SHA with at least one digit and one letter (a 12-character prefix almost always has
-  both). Put file paths, branch names, functions and test ids in inline code spans; an inline span
-  with a space in it is read as prose or a command, never as a name.
+- A **SHA** is a word of 7 to 40 lowercase hex characters with at least one digit and one letter,
+  not joined by `-` to another word (so no UUID part), in a SHA context: it is a whole inline span,
+  or it touches `..` (a range such as `0bad1dea5..HEAD`), or one of the two words before it on its
+  line is `commit`, `commits`, `SHA`, `SHAs`, `head`, `base`, `tip`, `parent`, `at`, `onto`,
+  `review`, `reviewed` or ends in `-review`. It is never a SHA when one of those two words is
+  `sha256`, `sha-256`, `sha512`, `sha-512`, `hash`, `hashes`, `digest`, `uuid`, `session` or `id`,
+  and a 64-character sha256 is never one. Any other hex word is prose and is not checked; E1 needs
+  the head named in a SHA context, for example `Review of 1b43678bf3df` or `` at `1b43678` ``.
+- Put file paths, branch names, functions and test ids in inline code spans; an inline span with a
+  space in it is read as prose or a command, never as a name.
 
 ## The rules
 
 | Id | Rule | Enforced? |
 | --- | --- | --- |
-| E1 | The review names the HEAD commit it reviewed, as a SHA or a prefix of one. | Enforced |
+| E1 | The review names the HEAD commit it reviewed, as a SHA or a prefix of one, in a SHA context. | Enforced |
 | E2 | A bracketed capital word at the start of a line is one of the four section 4 tags; `[HIGH]`, `[NIT]`, `[CRITICAL]` and the like fail. | Enforced |
 | E3 | Every `[BLOCKER]`, `[MAJOR]` and `[MINOR]` finding carries at least one citation. `[QUESTION]` may carry none. | Enforced |
 | E4 | Every citation anywhere in the review names a file at HEAD or BASE, and its lines exist in that file at HEAD or at BASE (a line the diff removed is at BASE). `..` and `.` segments, absolute paths, drive letters, UNC paths, backslashes and colons in the path are refused before git is asked. | Enforced |
 | E5 | Every fenced block that is not a `suggestion` or an output block appears line by line (indentation and trailing spaces ignored, `...` lines skipped, in order) in one file at HEAD or BASE, taken from the files the range changes and the files the review cites. | Enforced |
-| E6 | Every SHA resolves to exactly one object, and a commit is in the history of HEAD or BASE. Every path in an inline span is a file or directory at HEAD or BASE, or a branch or tag. Every identifier in an inline span (`name`, `name()`, `mod.name`) occurs as a whole word in the tree at HEAD or BASE. A test id `path::name` names a test that occurs in that file. | Enforced |
+| E6 | Every SHA (a hex word in a SHA context, above) resolves to exactly one object, and a commit is in the history of HEAD or BASE. Every path in an inline span is a file or directory at HEAD or BASE, or a branch or tag. Every identifier in an inline span (`name`, `name()`, `mod.name`) occurs as a whole word in the tree at HEAD or BASE. A test id `path::name` names a test that occurs in that file. | Enforced |
 | E7 | A line that claims a run result (`ran`, `re-ran`, `executed`, tests or a gate that pass, fail, are green, red or clean, `exit code N`, `N passed`, `N failed`) carries one of the four section 8 labels. A `MEASURED` or `RECORDED` line carries a `command` in an inline span and its output: text after `->` (or an arrow) on the same line, or an output fence on the next non-blank line. | Enforced |
 | E8 | No other evidence label is used: `VERIFIED`, `CONFIRMED`, `PROVEN`, `TESTED`, `VALIDATED`, `CHECKED` fail. | Enforced |
 | E9 | The review has a `QA: <n> findings (C/H/M/L) - <n> reproduced` line; the last one counts. `n` is the number of BLOCKER, MAJOR and MINOR findings, `C + H` the BLOCKERs, `M` the MAJORs, `L` the MINORs, and `reproduced` is at most `n`. | Enforced |
@@ -71,7 +78,7 @@ network and no model, and it never executes or evaluates review text. It prints 
   does not prove that a finding is right, that a severity is honest or that a measured output is
   real (A2, A3, A5).
 - It reads only what it can parse. A path in prose without a span or an extension, a SHA that is
-  all digits or all letters, a run claim worded outside the E7 list, and a quote in a `text` or
+  all digits or all letters or not in a SHA context, a run claim worded outside the E7 list, and a quote in a `text` or
   `suggestion` fence are not checked.
 - An identifier that occurs anywhere in the tree passes E6, even when the review puts it in the
   wrong file. Only a test id ties a name to one file.

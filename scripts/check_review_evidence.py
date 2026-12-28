@@ -107,6 +107,15 @@ CITATION = re.compile(
 )
 BARE_SPLIT = re.compile(r"[\s()\[\]<>,;\"'|]+")
 SHA = re.compile(r"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
+# A prose hex word is a SHA only in a SHA context (docs/architecture/review-evidence-rules.md, E6).
+HEX_WORD = re.compile(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
+SHA_WORDS = frozenset(
+    {"commit", "commits", "sha", "shas", "head", "base", "tip", "parent", "at", "onto", "review",
+     "reviewed"}
+)
+NOT_SHA_WORDS = frozenset(
+    {"sha256", "sha-256", "sha512", "sha-512", "hash", "hashes", "digest", "uuid", "session", "id"}
+)
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
 WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RUN_CLAIM = re.compile(
@@ -625,9 +634,8 @@ class Names:
 def collect_names(parsed: Parsed) -> Names:
     names = Names()
     for number, line in parsed.prose.items():
-        for token in SHA.findall(SPAN.sub(lambda m: f" {m.group(1)} ", line)):
-            if re.search(r"[0-9]", token) and re.search(r"[a-f]", token):
-                names.shas.setdefault(token, number)
+        for token in shas_on(line):
+            names.shas.setdefault(token, number)
         for span in spans(line):
             if any(char.isspace() for char in span) or citation(span) or SHA.fullmatch(span):
                 continue
@@ -644,6 +652,36 @@ def collect_names(parsed: Parsed) -> Names:
                 for part in span.removesuffix("()").split("."):
                     names.words.setdefault(part, (number, span))
     return names
+
+
+def mixed_hex(token: str) -> bool:
+    return bool(re.search(r"[0-9]", token) and re.search(r"[a-f]", token))
+
+
+def in_sha_context(before: str, after: str, *, in_span: bool) -> bool:
+    """Whether a hex word with ``before`` and ``after`` around it on its line names a commit."""
+    words = re.findall(r"[a-z0-9][a-z0-9-]*", before.lower())[-2:]
+    if any(word in NOT_SHA_WORDS for word in words):
+        return False
+    if in_span or before.endswith("..") or after.startswith(".."):
+        return True
+    return any(word in SHA_WORDS or word.endswith("-review") for word in words)
+
+
+def shas_on(line: str) -> list[str]:
+    found = [
+        match.group(1)
+        for match in SPAN.finditer(line)
+        if HEX_WORD.fullmatch(match.group(1))
+        and mixed_hex(match.group(1))
+        and in_sha_context(line[: match.start()], line[match.end() :], in_span=True)
+    ]
+    masked = SPAN.sub(lambda match: " " * len(match.group(0)), line)
+    for match in HEX_WORD.finditer(masked):
+        before, after = masked[: match.start()], masked[match.end() :]
+        if mixed_hex(match.group(0)) and in_sha_context(before, after, in_span=False):
+            found.append(match.group(0))
+    return found
 
 
 def check_names(checker: Checker, parsed: Parsed) -> None:
