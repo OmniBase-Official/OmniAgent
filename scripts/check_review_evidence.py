@@ -249,7 +249,11 @@ class Git:
 
     def changed(self, base: str, head: str) -> list[str]:
         out = self.run("diff", "--name-only", "-z", "--no-renames", base, head)
-        return sorted({os.fsdecode(name) for name in out.split(b"\0") if name})
+        try:
+            return sorted({name.decode("utf-8") for name in out.split(b"\0") if name})
+        except UnicodeDecodeError:
+            # A name the review could not spell; never a traceback, never a guess at its bytes.
+            raise CheckError("a changed file name is not UTF-8") from None
 
     def history(self, revs: list[str]) -> set[str]:
         return set(self.run("rev-list", *revs, "--").decode().split())

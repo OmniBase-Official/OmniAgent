@@ -18,8 +18,8 @@ python scripts/check_review_evidence.py REVIEW.md --commit SHA      # SHA agains
 Exit 0: every enforced rule holds. Exit 1: one line per failed claim, `line N: E<k> <why>:
 "<snippet>"`, cut at 50 lines, each line at most about 200 characters, ASCII only, control and
 format characters shown as `?`. Exit 2: a usage, input or git error (the review is over 256 KiB,
-not UTF-8, unreadable, names more than 500 distinct SHAs, paths, identifiers or test ids, or the
-range does not name two commits). The name cap refuses the whole review; it never skips a name.
+not UTF-8, unreadable, names more than 500 distinct SHAs, paths, identifiers or test ids, the
+range changes a file whose name is not UTF-8, or the range does not name two commits). The name cap refuses the whole review; it never skips a name.
 
 The checker reads git objects at BASE and HEAD only (`git cat-file`, `git grep` on a commit,
 `git rev-list`), never the work tree, and runs git with every `GIT_*` variable removed. It has no

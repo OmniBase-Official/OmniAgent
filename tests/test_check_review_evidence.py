@@ -681,6 +681,33 @@ def test_show_replaces_control_and_format_characters() -> None:
     assert cre.show("\u0e01").isascii()
 
 
+def git_bytes(root: Path, *args: str, stdin: bytes = b"") -> bytes:
+    assert GIT is not None, "git is required for this test and was not found on PATH"
+    done = subprocess.run(  # noqa: S603 - controlled argv; shell=False
+        [GIT, "-C", str(root), *IDENTITY, *args],
+        input=stdin,
+        capture_output=True,
+        env=clean_env(),
+        check=False,
+        timeout=60,
+    )
+    assert done.returncode == 0, f"git {args[0]} failed: {done.returncode}"
+    return done.stdout
+
+
+def test_f5_changed_file_name_that_is_not_utf8_exits_2(fresh: Repo, tmp_path: Path) -> None:
+    blob = git_bytes(fresh.root, "hash-object", "-w", "--stdin", stdin=b"x\n").strip()
+    listing = git_bytes(fresh.root, "ls-tree", fresh.head)
+    entry = b"100644 blob " + blob + b"\tbad\xff.txt\n"
+    tree = git_bytes(fresh.root, "mktree", stdin=listing + entry)
+    bad = git_bytes(fresh.root, "commit-tree", tree.strip().decode(), "-p", fresh.head, "-m", "bad")
+    review = tmp_path / "review.md"
+    review.write_text(fresh.good(), encoding="utf-8")
+    done = run_cli(fresh, review, "--range", f"{fresh.head}..{bad.strip().decode()}")
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == "check_review_evidence: a changed file name is not UTF-8\n"
+
+
 # --------------------------------------------------------------------------- usage errors
 
 
