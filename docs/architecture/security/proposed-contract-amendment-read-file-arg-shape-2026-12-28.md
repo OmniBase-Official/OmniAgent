@@ -5,7 +5,7 @@
 drafting it in the SAE chair's chat on 2026-12-28. This document authorizes no probe, cohort, model run, commit
 or push.
 
-**Owner's ruling (2026-12-28, PM ruling 272).** Approved in principle, with answer A to every question in (h). The contract text is not edited and no code changes until the owner applies the amendment.
+**Owner's ruling (2026-12-28, PM ruling 272).** Approved in principle, with answer A to every question in (h). The owner applied it to the contract on 2026-12-28. No code changes until the SE implements it on the owner's word.
 
 **Revision 2 (2026-12-28).** Three review nits are fixed:
 1. a case-only variant gets its own word, `exact_but_case`, so the set has 13 words;
@@ -14,8 +14,7 @@ or push.
 
 **Read at integration `3788894`** (2026-12-28), from the main checkout, read-only. Evidence labels: MEASURED (I ran
 or read it here), RECORDED (an earlier dated run), REPORTED (someone else's claim, not re-run), UNVERIFIED (says what
-would settle it). Sections (a) to (h) are written to be publishable. The last section, "Local evidence", is not; it
-must be removed before this text goes under `docs/architecture/security/`.
+would settle it). Sections (a) to (h) are written to be publishable.
 
 ## Why
 
