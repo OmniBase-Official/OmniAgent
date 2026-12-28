@@ -636,12 +636,19 @@ def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: s
         "- **Fix:** the suite fails until the guard is back.",
         "The script should exit 2 on a bad range.",
         "The rules use the `MEASURED:` and `VERIFIED:` prefixes.",
+        "The guard returns `exit code 2` here.",
     ],
 )
 def test_f8_fix_text_status_words_and_spanned_labels_are_not_claims(
     repo: Repo, text: str
 ) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
+    fix = "  Fix: make the tests fail with exit code 2.\n"
+    text = repo.good().replace("see `pkg/tools.py`.\n", "see `pkg/tools.py`.\n" + fix)
+    assert failures(repo, text) == []
 
 
 @pytest.mark.parametrize(
