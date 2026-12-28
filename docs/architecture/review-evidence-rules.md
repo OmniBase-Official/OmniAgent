@@ -77,6 +77,20 @@ network and no model, and it never executes or evaluates review text. It prints 
 | A4 | Code quoted in an inline span with spaces is in the diff. Quote more than a name in a fenced block, where E5 checks it. | Advice only |
 | A5 | The finding is correct. Every citation can exist and the reasoning can still be wrong. | Advice only |
 
+## Should a finding cite a changed file?
+
+The SE second read (2026-12-28) asked whether E3 should need at least one citation inside the
+files the range changes. SAE 07 recommends **no, not as an enforced rule**; it stays under A5.
+
+- **What it would catch:** a finding that cites a real but unrelated line only to satisfy E3.
+- **What it would cost:** true findings about what a diff misses would fail, because they cite
+  files the range does not touch by nature: an unchanged caller the change breaks, a test or a
+  document that should have changed and did not, a contract the change contradicts. Each would need
+  an extra citation of some changed line, which adds noise, not evidence.
+- **A cheaper option, if the owner wants one later:** require that the review as a whole cites at
+  least one changed file, which catches a review of the wrong range. That is a behaviour change and
+  needs the owner's word.
+
 ## What it does not prove
 
 - It proves that cited lines, quoted code and named things **exist** at the reviewed commits. It
