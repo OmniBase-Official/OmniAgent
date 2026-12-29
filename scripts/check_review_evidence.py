@@ -144,10 +144,11 @@ EXIT_CLAIM = re.compile(
     r"[^.;,\n]{0,40}?\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b",
     re.IGNORECASE,
 )
-# In a Fix: unit these words can propose a run claim when they occur before its run word (E7).
+# In a Fix: unit these words propose a run claim only when they occur before its run word (E7).
 FIX_PROPOSING = frozenset(
     {"until", "unless", "need", "needs", "make", "makes", "stay", "stays", "raise", "return"}
 )
+FIX_PROPOSING_AFTER_RUN = re.compile(r"\b(?:until|unless)\b", re.IGNORECASE)
 MODAL_PROPOSAL = re.compile(
     r"\b(?:should|must|will|would|could|can)\s+"
     r"(?:be\s+)?(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
@@ -981,8 +982,13 @@ def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
             else:
                 clause_end = match.end()
             clause = prose[clause_start:clause_end]
-            if fix_unit and FIX_PROPOSING & set(re.findall(r"[a-z]+", clause.lower())):
-                continue
+            if fix_unit:
+                before_run = prose[clause_start : match.start()]
+                after_run = prose[match.end() : clause_end]
+                if FIX_PROPOSING & set(re.findall(r"[a-z]+", before_run.lower())):
+                    continue
+                if FIX_PROPOSING_AFTER_RUN.search(after_run):
+                    continue
             if any(
                 modal.start() < match.end() and modal.end() > match.start()
                 for modal in MODAL_PROPOSAL.finditer(prose, clause_start, match.end())

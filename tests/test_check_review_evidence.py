@@ -764,6 +764,22 @@ def test_r1_run_result_after_fix_still_needs_a_label(repo: Repo, text: str) -> N
 @pytest.mark.parametrize(
     "text",
     [
+        "Fix: guarded; 3890 passed and the error stays out of the log.",
+        "Fix: applied; the suite is green and the guard stays in place.",
+        "Fix: applied; all 3951 tests passed and no caller needs a change.",
+        "- **Fix:** done; all tests pass now and the helper makes one git call.",
+        "Fix: applied; ran pytest and nothing else needs to move.",
+    ],
+)
+def test_s2_fix_unit_words_after_run_result_do_not_make_it_a_proposal(
+    repo: Repo, text: str
+) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "After the change all tests pass.",
         "With this change the suite is green.",
         "I can confirm all 3923 tests passed.",
