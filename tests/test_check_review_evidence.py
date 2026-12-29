@@ -785,7 +785,6 @@ def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: s
         "UNVERIFIED: the tests should pass once the guard is back.",
         "The script should exit 2 on a bad range.",
         "The rules use the `MEASURED:` and `VERIFIED:` prefixes.",
-        "The guard returns `exit code 2` here.",
     ],
 )
 def test_f8_fix_text_status_words_and_spanned_labels_are_not_claims(
@@ -944,8 +943,8 @@ def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
     finding = "see `pkg/tools.py` (UNVERIFIED)\n"
     text = repo.good().replace("see `pkg/tools.py`.\n", finding + fix)
     assert rules(failures(repo, text)) == ["E7"]
-    spanned = "  Fix: `exit code 2` with a bounded line.\n"
-    assert failures(repo, repo.good().replace("see `pkg/tools.py`.\n", finding + spanned)) == []
+    labelled = "  Fix: exit code 2 with a bounded line (UNVERIFIED).\n"
+    assert failures(repo, repo.good().replace("see `pkg/tools.py`.\n", finding + labelled)) == []
 
 
 @pytest.mark.parametrize(
@@ -1108,6 +1107,28 @@ def test_v6_text_without_a_run_word_is_not_a_claim(repo: Repo, text: str) -> Non
     ],
 )
 def test_w8_each_e7_guard_has_a_row_of_its_own(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+# W1 (owner's choice, 2026-12-29): a run word, count or status inside an inline span is read like
+# one outside it; only a label inside a span stays a name.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`python -m pytest -q` -> `3890 passed, 8 skipped`",
+        "The suite: `3890 passed, 8 skipped`.",
+        "`ruff check .` printed `All checks passed!` on the tip.",
+        "pytest returned `exit code 0` on the tip.",
+        "The guard returns `exit code 2` here.",
+        "Fix: guarded; `3890 passed`.",
+        "The suite is `all green` on the tip.",
+        "I `ran the module` twice.",
+        "`UNVERIFIED: the suite passed.`",
+    ],
+)
+def test_w1_run_result_inside_a_span_is_a_claim(repo: Repo, text: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
 
 

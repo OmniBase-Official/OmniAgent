@@ -960,17 +960,17 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     return found
 
 
-def claims_a_run(prose: str, nouns: str) -> bool:
+def claims_a_run(text: str) -> bool:
     """Whether a sentence claims a run result under E7.
 
-    ``prose`` is the sentence with inline spans removed (run words and labels there are names);
-    ``nouns`` is the sentence with only the backticks removed, so a test noun in a span counts.
+    ``text`` is the sentence with only the backticks removed: a run word, a count, an exit status
+    or a test noun inside an inline span counts like one outside it.
     """
-    if RUN_VERB.search(prose) or RUN_COUNT.search(prose) or EXIT_STATUS.search(prose):
+    if RUN_VERB.search(text) or RUN_COUNT.search(text) or EXIT_STATUS.search(text):
         return True
-    if not TEST_NOUN.search(nouns):
+    if not TEST_NOUN.search(text):
         return False
-    return bool(RUN_RESULT.search(prose) or SHORT_EXIT.search(prose))
+    return bool(RUN_RESULT.search(text) or SHORT_EXIT.search(text))
 
 
 def check_claims(checker: Checker, parsed: Parsed) -> None:
@@ -989,9 +989,9 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
     for lines, unit in claim_units(parsed):
         last = lines[-1]
         for first, text in sentences(parsed, lines, unit):
-            prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
+            prose = SPAN.sub(" ", text)  # a label inside backticks is a name
             labels = set(LABEL.findall(prose))
-            claims = claims_a_run(prose, SPAN.sub(r" \1 ", text))
+            claims = claims_a_run(SPAN.sub(r" \1 ", text))
             if not claims and not labels & {"MEASURED", "RECORDED"}:
                 continue
             if not labels:
