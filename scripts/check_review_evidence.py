@@ -972,15 +972,16 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     return found
 
 
-def claims_a_run(text: str) -> bool:
+def claims_a_run(text: str, before: str = "") -> bool:
     """Whether a sentence claims a run result under E7.
 
     ``text`` is the sentence with only the backticks removed: a run word, a count, an exit status
-    or a test noun inside an inline span counts like one outside it.
+    or a test noun inside an inline span counts like one outside it. ``before`` is the sentence
+    right before it in the same claim unit, read the same way; a test noun there counts too.
     """
     if RUN_VERB.search(text) or RUN_COUNT.search(text) or EXIT_STATUS.search(text):
         return True
-    if not TEST_NOUN.search(text):
+    if not TEST_NOUN.search(text) and not TEST_NOUN.search(before):
         return False
     return bool(RUN_RESULT.search(text) or SHORT_EXIT.search(text) or RUN_TENSE.search(text))
 
@@ -1000,10 +1001,13 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
             )
     for lines, unit in claim_units(parsed):
         last = lines[-1]
+        before = ""
         for first, text in sentences(parsed, lines, unit):
             prose = SPAN.sub(" ", text)  # a label inside backticks is a name
             labels = set(LABEL.findall(prose))
-            claims = claims_a_run(SPAN.sub(r" \1 ", text))
+            opened = SPAN.sub(r" \1 ", text)
+            claims = claims_a_run(opened, before)
+            before = opened
             if not claims and not labels & {"MEASURED", "RECORDED"}:
                 continue
             if not labels:

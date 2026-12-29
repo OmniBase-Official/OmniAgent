@@ -1213,6 +1213,37 @@ def test_w5_failure_word_without_a_test_noun_is_not_a_claim(repo: Repo, text: st
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+# W4 (owner's choice, 2026-12-29): a test noun in the sentence right before, in the same claim
+# unit, also makes a run result word a claim.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I checked the suite on the tip. It passed.",
+        "Gates on the tip: ruff, mypy and pytest. All three passed.",
+        "MEASURED: `python -m pytest -q` -> 3 passed. It stayed green after the rebase.",
+        "The tests are long. The script returns 0 now.",
+        "I read the suite. It kept running.",
+    ],
+)
+def test_w4_test_noun_in_the_sentence_before_makes_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The tests are long.\n\nThe diff is clean.",
+        "I read the suite on the tip. It reads two files. The diff is clean.",
+    ],
+)
+def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
+    repo: Repo, text: str
+) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 
