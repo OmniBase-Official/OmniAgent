@@ -127,13 +127,14 @@ NOT_SHA_WORDS = frozenset(
 )
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
 WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-RUN_CLAIM = re.compile(
-    r"\b(?:ran|re-?ran|executed)\b"
-    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}?"
-    r"\b(?:pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b"
-    r"|\b[0-9]+\s+(?:passed|failed)\b",
+RUN_WORD = re.compile(
+    r"\b(?:ran|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b",
     re.IGNORECASE,
 )
+RUN_NOUN_BEFORE = re.compile(
+    r"\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}$", re.IGNORECASE
+)
+RUN_COUNT_BEFORE = re.compile(r"\b[0-9]+\s+$")
 EXIT_CLAIM = re.compile(
     r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
     r"|\bexit\s*[=:]\s*-?[0-9]+\b"
@@ -969,9 +970,22 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
 
 def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
     """Whether ``prose`` holds a run claim not phrased as a proposal under E7."""
-    patterns = [RUN_CLAIM] if fix_unit else [RUN_CLAIM, EXIT_CLAIM]
+    patterns = [RUN_WORD] if fix_unit else [RUN_WORD, EXIT_CLAIM]
+    modal_ends = {modal.end() for modal in MODAL_PROPOSAL.finditer(prose)}
     for pattern in patterns:
         for match in pattern.finditer(prose):
+            if pattern is RUN_WORD:
+                word = match.group().lower()
+                before_run = prose[: match.start()]
+                is_run_verb = word in {"ran", "reran", "re-ran", "execute", "executed"}
+                is_count = word in {"passed", "failed"} and bool(RUN_COUNT_BEFORE.search(before_run))
+                has_test_noun = bool(RUN_NOUN_BEFORE.search(before_run))
+                if not (is_run_verb or is_count or has_test_noun):
+                    continue
+                if match.end() in modal_ends:
+                    continue
+            elif any(match.start() < end <= match.end() for end in modal_ends):
+                continue
             breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
             clause_start = breaks[-1] if breaks else 0
             next_break = CLAUSE_BREAK.search(prose, match.end()) if fix_unit else None
@@ -989,11 +1003,6 @@ def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
                     continue
                 if FIX_PROPOSING_AFTER_RUN.search(after_run):
                     continue
-            if any(
-                modal.start() < match.end() and modal.end() > match.start()
-                for modal in MODAL_PROPOSAL.finditer(prose, clause_start, match.end())
-            ):
-                continue
             return True
     return False
 

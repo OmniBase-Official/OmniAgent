@@ -780,6 +780,26 @@ def test_s2_fix_unit_words_after_run_result_do_not_make_it_a_proposal(
 @pytest.mark.parametrize(
     "text",
     [
+        "All tests I could run passed.",
+        "Every test that can run passed.",
+        "The mypy check, which can fail on Linux, passed on Windows.",
+        "The tests that would fail before the fix now pass.",
+        "The suite would fail before the fix and now passes.",
+        "Ruff, which will fail on a bad import, is clean.",
+    ],
+)
+def test_s1_modal_run_word_does_not_hide_a_later_run_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+def test_s1_modal_directly_before_run_word_is_still_a_proposal(repo: Repo) -> None:
+    text = repo.good() + "\nThe suite should pass after cleanup.\n"
+    assert failures(repo, text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "After the change all tests pass.",
         "With this change the suite is green.",
         "I can confirm all 3923 tests passed.",
