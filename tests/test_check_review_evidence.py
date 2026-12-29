@@ -260,7 +260,7 @@ def test_e2_markdown_link_and_checkbox_are_not_tags(repo: Repo) -> None:
     assert failures(repo, text) == []
 
 
-@pytest.mark.parametrize("line", ["[NOTE]: ./docs/x.md", "# [WIP] draft", "[TODO]: tidy later"])
+@pytest.mark.parametrize("line", ["[NOTE]: ./docs/x.md", "# [WIP] draft"])
 def test_r5_bracketed_word_that_is_no_severity_is_not_a_tag(repo: Repo, line: str) -> None:
     assert failures(repo, repo.good() + f"\n{line}\n") == []
 
@@ -305,6 +305,20 @@ def test_f1_uncited_question_in_every_form_passes(repo: Repo, form: str) -> None
 @pytest.mark.parametrize("form", TAG_FORMS)
 def test_f1_unknown_tag_in_every_form_fails_e2(repo: Repo, form: str) -> None:
     assert rules(failures(repo, minimal(repo, form.format(tag="HIGH")))) == ["E2"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[CRIT] nothing cited here",
+        "- [URGENT] nothing cited here",
+        "- [SECURITY] nothing cited here",
+        "- [HIGHEST] nothing cited here",
+        "[TODO]: tidy later",
+    ],
+)
+def test_n2_unknown_line_start_tag_fails_e2(repo: Repo, line: str) -> None:
+    assert rules(failures(repo, minimal(repo, line))) == ["E2"]
 
 
 @pytest.mark.parametrize(

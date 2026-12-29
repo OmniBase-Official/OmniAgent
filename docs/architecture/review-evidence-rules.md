@@ -64,7 +64,7 @@ network and no model, and it never executes or evaluates review text. It prints 
 | Id | Rule | Enforced? |
 | --- | --- | --- |
 | E1 | The review names the HEAD commit it reviewed: some mixed hex word of 7 to 40 characters, in prose or a span and after any word, resolves to HEAD. | Enforced |
-| E2 | A line-start tag that names a severity is one of the four section 4 tags. These fail: `CRITICAL`, `HIGH`, `MEDIUM`, `MED`, `LOW`, `NIT`, `NITPICK`, `BLOCKING`, `SEVERE`, `IMPORTANT`, `TRIVIAL`, `WARNING`, `WARN`, `ERROR` and `INFO`. Any other bracketed word, such as `[NOTE]`, `[WIP]` or `[TODO]`, is not a tag and is read as prose. | Enforced |
+| E2 | A line-start bracketed word in a tag position must be one of the four all-caps section 4 tags. Any other line-start bracketed word fails E2, except an unknown word after a heading mark or a link-reference definition (`[WORD]: target`). Markdown links and task checkboxes are not tags. | Enforced |
 | E3 | Every `[BLOCKER]`, `[MAJOR]` and `[MINOR]` finding carries at least one citation. `[QUESTION]` may carry none. | Enforced |
 | E4 | Every citation anywhere in the review names a file at HEAD or BASE, and its lines exist in that file at HEAD or at BASE (a line the diff removed is at BASE). `..` and `.` segments, absolute paths, drive letters, UNC paths, backslashes and colons in the path are refused before git is asked. | Enforced |
 | E5 | Every fenced block that is not a `suggestion` or an output block appears line by line (indentation and trailing spaces ignored, `...` lines skipped, in order) in one file at HEAD or BASE, taken from the files the range changes and the files the review cites. | Enforced |

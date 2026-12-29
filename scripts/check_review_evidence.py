@@ -97,11 +97,12 @@ KNOWN_EXTENSIONS = frozenset(
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
 # A tag may follow quote marks, a heading mark, a list marker and bold, and may be followed by a
-# colon. Only a link, [X](...), or a link reference definition, [X]: <scheme>://..., is not one.
+# colon. Links and link-reference definitions are excluded in severity_tag.
 TAG = re.compile(
     r"^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
     r"\[(?P<tag>[A-Z][A-Z_-]{1,15})\](?!\(|:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
 )
+LINK_REFERENCE_TARGET = re.compile(r":[ \t]+(?:<[^<>\s]+>|[^\s]+)[ \t]*$")
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 QA_START = re.compile(r"^[ \t>*_-]*QA:")
 QA_LINE = re.compile(
@@ -363,11 +364,16 @@ def split_lines(text: str) -> list[str]:
 
 
 def severity_tag(line: str) -> str | None:
-    """The line-start tag of ``line`` when it names a severity: one of the four or another."""
+    """Return a line-start severity tag or unknown tag, excluding link references and headings."""
     match = TAG.match(line)
-    if match and (match["tag"] in SEVERITY or match["tag"] in OTHER_SEVERITIES):
-        return match["tag"]
-    return None  # [NOTE], [WIP], [TODO] and the like are no severity: plain prose
+    if not match:
+        return None
+    tag = match["tag"]
+    if tag in SEVERITY or tag in OTHER_SEVERITIES:
+        return tag
+    if HEADING.match(line) or LINK_REFERENCE_TARGET.match(line[match.end() :]):
+        return None
+    return tag
 
 
 def parse(text: str) -> Parsed:
