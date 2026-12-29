@@ -778,11 +778,11 @@ def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: s
 @pytest.mark.parametrize(
     "text",
     [
-        "Fix: return exit code 2 so the tests fail loudly.",
-        "  Fix: raise CheckError (exit=2) and the gates stay green.",
-        "- **Fix:** the suite fails until the guard is back.",
-        "- **Fix:** make the suite fail until the guard is back.",
-        "The tests should pass once the guard is back.",
+        "Fix: return exit code 2 so the tests fail loudly (UNVERIFIED).",
+        "  Fix: raise CheckError (exit=2) and the gates stay green (UNVERIFIED).",
+        "- **Fix:** UNVERIFIED: the suite fails until the guard is back.",
+        "- **Fix:** make the suite fail until the guard is back (UNVERIFIED).",
+        "UNVERIFIED: the tests should pass once the guard is back.",
         "The script should exit 2 on a bad range.",
         "The rules use the `MEASURED:` and `VERIFIED:` prefixes.",
         "The guard returns `exit code 2` here.",
@@ -838,22 +838,22 @@ def test_s1_modal_run_word_does_not_hide_a_later_run_claim(repo: Repo, text: str
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
 
 
-def test_s1_modal_directly_before_run_word_is_still_a_proposal(repo: Repo) -> None:
-    text = repo.good() + "\nThe suite should pass after cleanup.\n"
+def test_s1_modal_proposal_passes_only_with_a_label(repo: Repo) -> None:
+    text = repo.good() + "\nUNVERIFIED: the suite should pass after cleanup.\n"
     assert failures(repo, text) == []
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "The tests should not pass with the guard removed.",
-        "Make sure the tests pass before you push.",
-        "Add a guard so that the tests fail loudly.",
-        "The tests need to pass on Linux too.",
+        "UNVERIFIED: the tests should not pass with the guard removed.",
+        "Make sure the tests pass before you push (UNVERIFIED).",
+        "Add a guard so that the tests fail loudly (UNVERIFIED).",
+        "UNVERIFIED: the tests need to pass on Linux too.",
     ],
     ids=["negated-modal", "make-sure", "so-that", "infinitive-to"],
 )
-def test_s3_negated_modal_infinitive_and_instruction_cues_are_not_claims(
+def test_s3_negated_modal_infinitive_and_instruction_cues_pass_only_with_a_label(
     repo: Repo, text: str
 ) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
@@ -933,14 +933,19 @@ def test_n3_descriptive_script_exit_status_is_not_a_claim(repo: Repo, text: str)
         "A bad range gives exit 2 and a bounded line.",
     ],
 )
-def test_r3_exit_status_in_a_proposal_is_not_a_claim(repo: Repo, text: str) -> None:
+def test_r3_short_exit_status_without_a_test_noun_is_not_a_claim(repo: Repo, text: str) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
 def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
+    # The finding line carries a label and no full stop; a Fix: line starts its own unit, so the
+    # label does not cover the run claim on the Fix: line.
     fix = "  Fix: exit code 2 with a bounded line.\n"
-    text = repo.good().replace("see `pkg/tools.py`.\n", "see `pkg/tools.py`.\n" + fix)
-    assert failures(repo, text) == []
+    finding = "see `pkg/tools.py` (UNVERIFIED)\n"
+    text = repo.good().replace("see `pkg/tools.py`.\n", finding + fix)
+    assert rules(failures(repo, text)) == ["E7"]
+    spanned = "  Fix: `exit code 2` with a bounded line.\n"
+    assert failures(repo, repo.good().replace("see `pkg/tools.py`.\n", finding + spanned)) == []
 
 
 @pytest.mark.parametrize(
@@ -954,6 +959,133 @@ def test_f8_fix_line_inside_a_finding_starts_its_own_unit(repo: Repo) -> None:
 )
 def test_f8_wrapped_claims_that_lack_evidence_still_fail(repo: Repo, text: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+# E7 fails closed (owner's choice, 2026-12-29): a run word in a sentence with a test noun is a
+# claim in any tense, mood or wording, and needs a label. There are no proposal words.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All existing tests continue to pass.",
+        "The tests still continue to pass after the change.",
+        "I got all the tests to pass.",
+        "The suite is back to green.",
+        "The tests went from failing to green.",
+        "Ruff is back to clean on the tip.",
+        "The full suite appears to pass on Windows.",
+        "Fix: applied; all tests continue to pass.",
+        "Fix: guarded; the suite went back to green.",
+    ],
+)
+def test_v1_run_word_after_to_is_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I rewrote the loop so that it is faster and the full suite passed.",
+        "I updated the fixture so that the suite ran and all tests passed.",
+        "I checked the gates to make sure nothing broke and all tests passed.",
+        "I changed the parser so that all tests pass now.",
+        "I fixed the import so that the tests passed.",
+        "I updated the test so that pytest ran.",
+        "I updated the test so that pytest executed.",
+    ],
+)
+def test_v2_run_word_after_so_that_or_make_sure_is_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["All 3951 tests are passing.", "The suite is passing now.", "All tests succeeded."],
+)
+def test_v4_ing_and_succeed_forms_are_run_words(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The build that would fail before now returned 0.",
+        "pytest which must pass exits 0 on the tip.",
+        "The run that can fail on Linux returned 0 on Windows.",
+    ],
+)
+def test_v5_exit_status_after_a_modal_is_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`python -m pytest` passed on the tip.",
+        "`pytest -q` is green.",
+        "`ruff check .` came back clean.",
+    ],
+)
+def test_test_noun_inside_a_span_still_makes_a_run_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Green across all gates on the tip.",
+        "Passing: every test in the module.",
+        "The tests, after the long refactor of the parser, its helpers and the loader, passed.",
+        "CI is red on the branch.",
+        "The build succeeds on Windows.",
+        "The last run was clean.",
+    ],
+)
+def test_run_word_anywhere_in_a_sentence_with_a_test_noun_is_a_claim(
+    repo: Repo, text: str
+) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix: return exit code 2 so the tests fail loudly.",
+        "  Fix: raise CheckError (exit=2) and the gates stay green.",
+        "- **Fix:** the suite fails until the guard is back.",
+        "- **Fix:** make the suite fail until the guard is back.",
+        "The tests should pass once the guard is back.",
+        "The suite should pass after cleanup.",
+        "The tests should not pass with the guard removed.",
+        "Make sure the tests pass before you push.",
+        "Add a guard so that the tests fail loudly.",
+        "The tests need to pass on Linux too.",
+        "The tests may fail on Linux.",
+        "Remove the guard and the test fails.",
+        "Fix: applied; exit=0 on the tip.",
+        "Fix: exit code 2 with a bounded line.",
+    ],
+)
+def test_unlabelled_proposal_is_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Execute the script with --range to see it.",
+        "The checker does not execute review text.",
+        "Please execute the suite before merging.",
+        "The checker never runs review text.",
+        "The test reads the file twice.",
+        "`tests/test_tools.py:1-2` covers only one form.",
+        "The diff is clean and small.",
+        "The fix passes the path to the sandbox.",
+    ],
+)
+def test_v6_text_without_a_run_word_is_not_a_claim(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
 # --------------------------------------------------------------------------- E8 labels

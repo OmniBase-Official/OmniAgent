@@ -130,39 +130,24 @@ NOT_SHA_WORDS = frozenset(
 )
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
 WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-RUN_WORD = re.compile(
-    r"\b(?:ran|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean)\b",
-    re.IGNORECASE,
+# E7 fails closed: these words claim a run in any tense, mood or wording; there are no proposal
+# words. A proposal carries a label (UNVERIFIED) or is reworded.
+RESULT_WORDS = r"(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing)?|green|red|clean|succeed(?:s|ed|ing)?)"
+RUN_RESULT = re.compile(r"\b" + RESULT_WORDS + r"\b", re.IGNORECASE)
+RUN_VERB = re.compile(r"\b(?:ran|re-?ran|executed)\b", re.IGNORECASE)
+RUN_COUNT = re.compile(r"\b[0-9]+\s+" + RESULT_WORDS + r"\b", re.IGNORECASE)
+TEST_NOUN = re.compile(
+    r"\b(?:tests?|gates?|suites?|checks?|ruff|mypy|pytest|builds?|ci|runs?)\b", re.IGNORECASE
 )
-RUN_NOUN_BEFORE = re.compile(
-    r"\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest)\b[^.\n]{0,40}$", re.IGNORECASE
-)
-RUN_COUNT_BEFORE = re.compile(r"\b[0-9]+\s+$")
-EXIT_CLAIM = re.compile(
+EXIT_STATUS = re.compile(
     r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
     r"|\bexit\s*[=:]\s*-?[0-9]+\b"
-    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
-    # the short forms, only after a test, suite, ruff, mypy, pytest, run or build noun
-    # in the same clause
-    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest|run|build)\b"
-    r"[^.;,\n]{0,40}?\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b",
+    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b",
     re.IGNORECASE,
 )
-# In a Fix: unit these words propose a run claim only when they occur before its run word (E7).
-FIX_PROPOSING = frozenset(
-    {"until", "unless", "need", "needs", "make", "makes", "stay", "stays", "raise", "return"}
+SHORT_EXIT = re.compile(
+    r"\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b", re.IGNORECASE
 )
-FIX_PROPOSING_AFTER_RUN = re.compile(r"\b(?:until|unless)\b", re.IGNORECASE)
-MODAL_PROPOSAL = re.compile(
-    r"\b(?:should|must|will|would|could|can)\s+(?:not\s+)?"
-    r"(?:be\s+)?(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
-    r"exit(?:s|ed)?|return(?:s|ed)?)\b"
-    r"|\bto\s+(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
-    r"exit(?:s|ed)?|return(?:s|ed)?)\b",
-    re.IGNORECASE,
-)
-PROPOSAL_CONTEXT = re.compile(r"\b(?:make sure|so that)\b", re.IGNORECASE)
-CLAUSE_BREAK = re.compile(r"[,;:!?]|\.\s")
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 ABBREVIATIONS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "no."})
@@ -975,57 +960,17 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     return found
 
 
-def run_word_has_claim_context(match: re.Match[str], prose: str) -> bool:
-    word = match.group().lower()
-    before_run = prose[: match.start()]
-    is_run_verb = word in {"ran", "reran", "re-ran", "execute", "executed"}
-    is_count = word in {"passed", "failed"} and bool(RUN_COUNT_BEFORE.search(before_run))
-    return is_run_verb or is_count or bool(RUN_NOUN_BEFORE.search(before_run))
+def claims_a_run(prose: str, nouns: str) -> bool:
+    """Whether a sentence claims a run result under E7.
 
-
-def is_modal_proposal(
-    match: re.Match[str], pattern: re.Pattern[str], modal_ends: set[int]
-) -> bool:
-    if pattern is RUN_WORD:
-        return match.end() in modal_ends
-    return any(match.start() < end <= match.end() for end in modal_ends)
-
-
-def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
-    """Whether ``prose`` holds a run claim not phrased as a proposal under E7."""
-    patterns = [RUN_WORD] if fix_unit else [RUN_WORD, EXIT_CLAIM]
-    modal_ends = {modal.end() for modal in MODAL_PROPOSAL.finditer(prose)}
-    for pattern in patterns:
-        for match in pattern.finditer(prose):
-            if pattern is RUN_WORD and not run_word_has_claim_context(match, prose):
-                continue
-            if is_modal_proposal(match, pattern, modal_ends):
-                continue
-            breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
-            clause_start = breaks[-1] if breaks else 0
-            if (
-                not fix_unit
-                and pattern is RUN_WORD
-                and bool(RUN_NOUN_BEFORE.search(prose[: match.start()]))
-                and PROPOSAL_CONTEXT.search(prose[clause_start : match.start()])
-            ):
-                continue
-            next_break = CLAUSE_BREAK.search(prose, match.end()) if fix_unit else None
-            if next_break:
-                clause_end = next_break.start()
-            elif fix_unit:
-                clause_end = len(prose)
-            else:
-                clause_end = match.end()
-            if fix_unit:
-                before_run = prose[clause_start : match.start()]
-                after_run = prose[match.end() : clause_end]
-                if FIX_PROPOSING & set(re.findall(r"[a-z]+", before_run.lower())):
-                    continue
-                if FIX_PROPOSING_AFTER_RUN.search(after_run):
-                    continue
-            return True
-    return False
+    ``prose`` is the sentence with inline spans removed (run words and labels there are names);
+    ``nouns`` is the sentence with only the backticks removed, so a test noun in a span counts.
+    """
+    if RUN_VERB.search(prose) or RUN_COUNT.search(prose) or EXIT_STATUS.search(prose):
+        return True
+    if not TEST_NOUN.search(nouns):
+        return False
+    return bool(RUN_RESULT.search(prose) or SHORT_EXIT.search(prose))
 
 
 def check_claims(checker: Checker, parsed: Parsed) -> None:
@@ -1043,11 +988,10 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
             )
     for lines, unit in claim_units(parsed):
         last = lines[-1]
-        fix_unit = bool(FIX_START.match(unit))
         for first, text in sentences(parsed, lines, unit):
             prose = SPAN.sub(" ", text)  # a label or a status word inside backticks is a name
             labels = set(LABEL.findall(prose))
-            claims = claims_a_run(prose, fix_unit=fix_unit)
+            claims = claims_a_run(prose, SPAN.sub(r" \1 ", text))
             if not claims and not labels & {"MEASURED", "RECORDED"}:
                 continue
             if not labels:
