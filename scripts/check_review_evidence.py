@@ -972,30 +972,38 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     return found
 
 
+def run_word_has_claim_context(match: re.Match[str], prose: str) -> bool:
+    word = match.group().lower()
+    before_run = prose[: match.start()]
+    is_run_verb = word in {"ran", "reran", "re-ran", "execute", "executed"}
+    is_count = word in {"passed", "failed"} and bool(RUN_COUNT_BEFORE.search(before_run))
+    return is_run_verb or is_count or bool(RUN_NOUN_BEFORE.search(before_run))
+
+
+def is_modal_proposal(
+    match: re.Match[str], pattern: re.Pattern[str], modal_ends: set[int]
+) -> bool:
+    if pattern is RUN_WORD:
+        return match.end() in modal_ends
+    return any(match.start() < end <= match.end() for end in modal_ends)
+
+
 def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
     """Whether ``prose`` holds a run claim not phrased as a proposal under E7."""
     patterns = [RUN_WORD] if fix_unit else [RUN_WORD, EXIT_CLAIM]
     modal_ends = {modal.end() for modal in MODAL_PROPOSAL.finditer(prose)}
     for pattern in patterns:
         for match in pattern.finditer(prose):
-            if pattern is RUN_WORD:
-                word = match.group().lower()
-                before_run = prose[: match.start()]
-                is_run_verb = word in {"ran", "reran", "re-ran", "execute", "executed"}
-                is_count = word in {"passed", "failed"} and bool(RUN_COUNT_BEFORE.search(before_run))
-                has_test_noun = bool(RUN_NOUN_BEFORE.search(before_run))
-                if not (is_run_verb or is_count or has_test_noun):
-                    continue
-                if match.end() in modal_ends:
-                    continue
-            elif any(match.start() < end <= match.end() for end in modal_ends):
+            if pattern is RUN_WORD and not run_word_has_claim_context(match, prose):
+                continue
+            if is_modal_proposal(match, pattern, modal_ends):
                 continue
             breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
             clause_start = breaks[-1] if breaks else 0
             if (
                 not fix_unit
                 and pattern is RUN_WORD
-                and has_test_noun
+                and bool(RUN_NOUN_BEFORE.search(prose[: match.start()]))
                 and PROPOSAL_CONTEXT.search(prose[clause_start : match.start()])
             ):
                 continue
@@ -1006,7 +1014,6 @@ def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
                 clause_end = len(prose)
             else:
                 clause_end = match.end()
-            clause = prose[clause_start:clause_end]
             if fix_unit:
                 before_run = prose[clause_start : match.start()]
                 after_run = prose[match.end() : clause_end]
