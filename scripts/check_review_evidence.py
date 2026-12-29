@@ -137,8 +137,9 @@ EXIT_CLAIM = re.compile(
     r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
     r"|\bexit\s*[=:]\s*-?[0-9]+\b"
     r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
-    # the short forms, only after a test, suite or command noun in the same clause
-    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest|command|script|run|build|checker)\b"
+    # the short forms, only after a test, suite, ruff, mypy, pytest, run or build noun
+    # in the same clause
+    r"|\b(?:tests?|gates?|suite|checks?|ruff|mypy|pytest|run|build)\b"
     r"[^.;,\n]{0,40}?\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b",
     re.IGNORECASE,
 )
@@ -960,7 +961,14 @@ def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
         for match in pattern.finditer(prose):
             breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
             clause_start = breaks[-1] if breaks else 0
-            clause = prose[clause_start:match.end()]
+            next_break = CLAUSE_BREAK.search(prose, match.end()) if fix_unit else None
+            if next_break:
+                clause_end = next_break.start()
+            elif fix_unit:
+                clause_end = len(prose)
+            else:
+                clause_end = match.end()
+            clause = prose[clause_start:clause_end]
             if fix_unit and FIX_PROPOSING & set(re.findall(r"[a-z]+", clause.lower())):
                 continue
             if any(

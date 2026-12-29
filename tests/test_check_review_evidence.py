@@ -671,6 +671,7 @@ def test_f8_measured_claim_wrapped_onto_the_next_line_passes(repo: Repo, text: s
     [
         "Fix: return exit code 2 so the tests fail loudly.",
         "  Fix: raise CheckError (exit=2) and the gates stay green.",
+        "- **Fix:** the suite fails until the guard is back.",
         "- **Fix:** make the suite fail until the guard is back.",
         "The tests should pass once the guard is back.",
         "The script should exit 2 on a bad range.",
@@ -749,6 +750,17 @@ SHORT_EXITS = [
 @pytest.mark.parametrize("text", SHORT_EXITS)
 def test_r3_short_exit_status_after_a_suite_noun_is_a_claim(repo: Repo, text: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The script exits 2 on a bad range.",
+        "The checker returns exit 2 for a name it cannot find.",
+    ],
+)
+def test_n3_descriptive_script_exit_status_is_not_a_claim(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
 @pytest.mark.parametrize(
