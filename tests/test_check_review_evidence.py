@@ -1132,6 +1132,52 @@ def test_w1_run_result_inside_a_span_is_a_claim(repo: Repo, text: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
 
 
+# W3: every tense of the run verb and every common exit-status wording is a claim.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I have run the full suite on the tip.",
+        "I've run the tests on the tip.",
+        "The suite was run on the tip and nothing broke.",
+        "The tests were run on Linux.",
+        "I have rerun the gates on the tip.",
+        "I re-run the tests after every change.",
+        "The suite reruns on every push.",
+        "After running the suite nothing broke.",
+        "pytest returns 0 on the tip.",
+        "pytest exits with 0 on the tip.",
+        "pytest exits with code 0 on the tip.",
+        "pytest returned status 0 on the tip.",
+        "pytest finished with return code 0.",
+        "The suite gave rc=0.",
+        "The script finished with returncode 0.",
+        "The script gave rc = 0.",
+        "The script exited with code 0.",
+        "The script exit code: 0.",
+        "The loop has run out of items.",  # loud by design: "run" is a test noun
+    ],
+)
+def test_w3_run_tenses_and_exit_wordings_are_claims(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The running total is kept in a dict.",
+        "Run the script with --range to see it.",
+        "The script returns 2 on a bad range.",
+        "The loop keeps running until the queue is empty.",
+    ],
+)
+def test_w3_run_tense_or_short_exit_without_a_test_noun_is_not_a_claim(
+    repo: Repo, text: str
+) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 

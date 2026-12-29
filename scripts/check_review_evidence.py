@@ -140,13 +140,21 @@ TEST_NOUN = re.compile(
     r"\b(?:tests?|gates?|suites?|checks?|ruff|mypy|pytest|builds?|ci|runs?)\b", re.IGNORECASE
 )
 EXIT_STATUS = re.compile(
-    r"\bexit(?:ed|s)?\s+(?:code|status)\s+-?[0-9]+\b"
+    r"\b(?:exit(?:ed|s)?|return(?:ed|s)?)\s+(?:with\s+)?(?:code|status)\s*[=:]?\s*-?[0-9]+\b"
     r"|\bexit\s*[=:]\s*-?[0-9]+\b"
-    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b",
+    r"|\bexited\s+(?:with\s+)?-?[0-9]+\b"
+    r"|\breturncode\s*[=:]?\s*-?[0-9]+\b"
+    r"|\brc\s*[=:]\s*-?[0-9]+\b",
     re.IGNORECASE,
 )
 SHORT_EXIT = re.compile(
-    r"\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b", re.IGNORECASE
+    r"\b(?:exits?|returned|returns)(?:\s+(?:exit|with))?\s+-?[0-9]+\b", re.IGNORECASE
+)
+# Read with a test noun only: the other tenses of run ("ran" alone is a claim).
+RUN_TENSE = re.compile(
+    r"\b(?:re-?run(?:s|ning)?|running)\b"
+    r"|(?:\b(?:have|has|had|was|were|been|being)|['\u2019]ve)\s+run\b",
+    re.IGNORECASE,
 )
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
@@ -970,7 +978,7 @@ def claims_a_run(text: str) -> bool:
         return True
     if not TEST_NOUN.search(text):
         return False
-    return bool(RUN_RESULT.search(text) or SHORT_EXIT.search(text))
+    return bool(RUN_RESULT.search(text) or SHORT_EXIT.search(text) or RUN_TENSE.search(text))
 
 
 def check_claims(checker: Checker, parsed: Parsed) -> None:
