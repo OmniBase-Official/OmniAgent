@@ -1088,6 +1088,29 @@ def test_v6_text_without_a_run_word_is_not_a_claim(repo: Repo, text: str) -> Non
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+# W8 (SE 17, sixth read): one row per E7 guard that no other row caught when it was removed.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The loop ran out of memory.",
+        "The script executed twice.",
+        "I reran the module.",
+        "The suites passed.",
+        "pytest exited with 0.",
+        "pytest exit = 0.",
+        "pytest exit code -1.",
+    ],
+    ids=[
+        "ran-alone", "executed-alone", "reran", "plural-noun", "exited-with", "exit-spaces",
+        "negative",
+    ],
+)
+def test_w8_each_e7_guard_has_a_row_of_its_own(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 
