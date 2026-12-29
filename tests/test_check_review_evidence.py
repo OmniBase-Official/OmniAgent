@@ -260,6 +260,34 @@ def test_e2_markdown_link_and_checkbox_are_not_tags(repo: Repo) -> None:
     assert failures(repo, text) == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[Foo][bar] is a reference link.",
+        "[Foo][] is a collapsed reference link.",
+        "- [Foo][] text",
+        "> [Foo][bar] quoted link",
+        "- **[Foo][bar]** bold link",
+        "> - **[Foo][]** quoted bold link",
+    ],
+)
+def test_reflink_reference_text_is_not_a_severity_tag(repo: Repo, line: str) -> None:
+    assert failures(repo, minimal(repo, line)) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("- [BLOCKER] [see note] text", ["E3", "E9"]),
+        ("- [CRIT] [x] text", ["E2"]),
+    ],
+)
+def test_space_before_bracketed_prose_does_not_hide_a_tag(
+    repo: Repo, line: str, expected: list[str]
+) -> None:
+    assert rules(failures(repo, minimal(repo, line))) == expected
+
+
 @pytest.mark.parametrize("line", ["[NOTE]: ./docs/x.md", "# [WIP] draft"])
 def test_r5_bracketed_word_that_is_no_severity_is_not_a_tag(repo: Repo, line: str) -> None:
     assert failures(repo, repo.good() + f"\n{line}\n") == []
