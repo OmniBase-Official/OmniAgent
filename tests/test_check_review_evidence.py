@@ -288,6 +288,23 @@ def test_space_before_bracketed_prose_does_not_hide_a_tag(
     assert rules(failures(repo, minimal(repo, line))) == expected
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("- [BLOCKER][1] nothing cited here", ["E3", "E9"]),
+        ("- [Blocker][1] nothing cited here", ["E2"]),
+        ("- [BLOCKER](x) nothing cited here", ["E3", "E9"]),
+        ("- [Blocker](x) nothing cited here", ["E2"]),
+        ("- [CRIT][x] text", ["E2"]),
+        ("- [CRIT](x) text", ["E2"]),
+    ],
+)
+def test_known_severity_glued_to_link_is_still_a_tag(
+    repo: Repo, line: str, expected: list[str]
+) -> None:
+    assert rules(failures(repo, minimal(repo, line))) == expected
+
+
 @pytest.mark.parametrize("line", ["[NOTE]: ./docs/x.md", "# [WIP] draft"])
 def test_r5_bracketed_word_that_is_no_severity_is_not_a_tag(repo: Repo, line: str) -> None:
     assert failures(repo, repo.good() + f"\n{line}\n") == []

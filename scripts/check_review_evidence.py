@@ -42,7 +42,7 @@ MAX_SHORT_SHA = 12  # git prints 7 to 12 characters; such a word is read as a SH
 SEVERITY = ("BLOCKER", "MAJOR", "MINOR", "QUESTION")
 # A line-start tag that is one of these fails E2; any other bracketed word is not a tag at all.
 OTHER_SEVERITIES = frozenset(
-    {"CRITICAL", "HIGH", "MEDIUM", "MED", "LOW", "NIT", "NITPICK", "BLOCKING", "SEVERE",
+    {"CRIT", "CRITICAL", "HIGH", "MEDIUM", "MED", "LOW", "NIT", "NITPICK", "BLOCKING", "SEVERE",
      "IMPORTANT", "TRIVIAL", "WARNING", "WARN", "ERROR", "INFO"}
 )
 LABELS = ("MEASURED", "RECORDED", "REPORTED", "UNVERIFIED")
@@ -100,7 +100,7 @@ FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s
 # marker and bold. Inline and reference-style Markdown links are excluded in severity_tag.
 TAG = re.compile(
     r"^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
-    r"\[(?P<tag>[A-Za-z][A-Za-z_-]{1,15})\](?!\(|\[|:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
+    r"\[(?P<tag>[A-Za-z][A-Za-z_-]{1,15})\]"
 )
 LINK_REFERENCE_TARGET = re.compile(r":[ \t]+(?:<[^<>\s]+>|[^\s]+)[ \t]*$")
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
@@ -364,14 +364,20 @@ def split_lines(text: str) -> list[str]:
 
 
 def severity_tag(line: str) -> str | None:
-    """Return a line-start severity tag or unknown tag, excluding link references and headings."""
+    """Return a tag candidate while excluding prose links and headings."""
     match = TAG.match(line)
     if not match:
         return None
     tag = match["tag"]
-    if tag in SEVERITY or tag in OTHER_SEVERITIES:
+    normalized_tag = tag.upper()
+    if normalized_tag in SEVERITY or normalized_tag in OTHER_SEVERITIES:
         return tag
-    if HEADING.match(line) or LINK_REFERENCE_TARGET.match(line[match.end() :]):
+    suffix = line[match.end() :]
+    if (
+        HEADING.match(line)
+        or LINK_REFERENCE_TARGET.match(suffix)
+        or suffix.startswith(("[", "("))
+    ):
         return None
     return tag
 
