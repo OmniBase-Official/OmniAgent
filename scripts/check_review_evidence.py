@@ -97,12 +97,15 @@ KNOWN_EXTENSIONS = frozenset(
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
 # A tag candidate may use mixed-case ASCII letters and follow quote marks, a heading mark, a list
-# marker and bold. Inline and reference-style Markdown links are excluded in severity_tag.
+# marker and bold. Link-reference definitions are excluded in severity_tag.
 TAG = re.compile(
     r"^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
-    r"\[(?P<tag>[A-Za-z][A-Za-z_-]{1,15})\](?!:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
+    r"\[(?P<tag>[A-Za-z][A-Za-z_-]{1,15})\]"
 )
-LINK_REFERENCE_TARGET = re.compile(r":[ \t]+(?:<[^<>\s]+>|[^\s]+)[ \t]*$")
+LINK_REFERENCE_DEFINITION = re.compile(
+    r":[ \t]+(?:<[^<>\s]+>|[^\s]+)"
+    r"(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$"
+)
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
 QA_START = re.compile(r"^[ \t>*_-]*QA:")
 QA_LINE = re.compile(
@@ -375,14 +378,12 @@ def severity_tag(line: str) -> str | None:
         return None
     tag = match["tag"]
     normalized_tag = tag.upper()
+    suffix = line[match.end() :]
+    if LINK_REFERENCE_DEFINITION.match(suffix):
+        return None
     if normalized_tag in SEVERITY or normalized_tag in OTHER_SEVERITIES:
         return tag
-    suffix = line[match.end() :]
-    if (
-        HEADING.match(line)
-        or LINK_REFERENCE_TARGET.match(suffix)
-        or suffix.startswith(("[", "("))
-    ):
+    if HEADING.match(line) or suffix.startswith(("[", "(")):
         return None
     return tag
 

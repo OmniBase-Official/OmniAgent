@@ -377,6 +377,27 @@ def test_f1_link_reference_definition_is_not_a_tag(repo: Repo, line: str) -> Non
     assert failures(repo, minimal(repo, line)) == []
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("- [BLOCKER]: https://example.invalid nothing cited here", ["E3", "E9"]),
+        ("- [BLOCKER]:https://x nothing cited here", ["E3", "E9"]),
+        ("[NOTE]: ./docs/x.md \"Docs\"", []),
+        ("[NOTE]: <./docs/x.md> 'Docs'", []),
+    ],
+    ids=[
+        "known-url-with-tail",
+        "known-tight-url-with-tail",
+        "double-quoted-title",
+        "single-quoted-title",
+    ],
+)
+def test_s4_link_reference_definition_needs_target_optional_title_and_eol(
+    repo: Repo, line: str, expected: list[str]
+) -> None:
+    assert rules(failures(repo, minimal(repo, line))) == expected
+
+
 
 
 def test_e3_finding_without_a_citation_fails(repo: Repo) -> None:
