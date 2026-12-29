@@ -94,6 +94,8 @@ def test_exact_path_ends_ok(workspace: Workspace) -> None:
 def test_hidden_list_directory_is_not_named_for_wrong_paths(
     workspace: Workspace, given: str
 ) -> None:
+    """Guard wrong-path parity; missing-file messages do not name this tool today."""
+    visible = dispatch("read_file", json.dumps({"path": given}))
     result = dispatch(
         "read_file",
         json.dumps({"path": given}),
@@ -101,6 +103,9 @@ def test_hidden_list_directory_is_not_named_for_wrong_paths(
     )
 
     assert result.ending == ToolEnding.REFUSED_MISSING
+    assert visible.ending == result.ending
+    assert visible.text == result.text
+    assert "list_directory" not in visible.text
     assert "list_directory" not in result.text
 
 
