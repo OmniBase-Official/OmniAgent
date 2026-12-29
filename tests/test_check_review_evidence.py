@@ -800,6 +800,22 @@ def test_s1_modal_directly_before_run_word_is_still_a_proposal(repo: Repo) -> No
 @pytest.mark.parametrize(
     "text",
     [
+        "The tests should not pass with the guard removed.",
+        "Make sure the tests pass before you push.",
+        "Add a guard so that the tests fail loudly.",
+        "The tests need to pass on Linux too.",
+    ],
+    ids=["negated-modal", "make-sure", "so-that", "infinitive-to"],
+)
+def test_s3_negated_modal_infinitive_and_instruction_cues_are_not_claims(
+    repo: Repo, text: str
+) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "After the change all tests pass.",
         "With this change the suite is green.",
         "I can confirm all 3923 tests passed.",

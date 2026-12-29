@@ -151,11 +151,14 @@ FIX_PROPOSING = frozenset(
 )
 FIX_PROPOSING_AFTER_RUN = re.compile(r"\b(?:until|unless)\b", re.IGNORECASE)
 MODAL_PROPOSAL = re.compile(
-    r"\b(?:should|must|will|would|could|can)\s+"
+    r"\b(?:should|must|will|would|could|can)\s+(?:not\s+)?"
     r"(?:be\s+)?(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
+    r"exit(?:s|ed)?|return(?:s|ed)?)\b"
+    r"|\bto\s+(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
     r"exit(?:s|ed)?|return(?:s|ed)?)\b",
     re.IGNORECASE,
 )
+PROPOSAL_CONTEXT = re.compile(r"\b(?:make sure|so that)\b", re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[,;:!?]|\.\s")
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
@@ -988,6 +991,13 @@ def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
                 continue
             breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
             clause_start = breaks[-1] if breaks else 0
+            if (
+                not fix_unit
+                and pattern is RUN_WORD
+                and has_test_noun
+                and PROPOSAL_CONTEXT.search(prose[clause_start : match.start()])
+            ):
+                continue
             next_break = CLAUSE_BREAK.search(prose, match.end()) if fix_unit else None
             if next_break:
                 clause_end = next_break.start()
