@@ -321,6 +321,10 @@ def test_n2_unknown_line_start_tag_fails_e2(repo: Repo, line: str) -> None:
     assert rules(failures(repo, minimal(repo, line))) == ["E2"]
 
 
+def test_n4_mixed_case_severity_candidate_fails_e2(repo: Repo) -> None:
+    assert rules(failures(repo, minimal(repo, "- [Blocker] nothing cited here"))) == ["E2"]
+
+
 @pytest.mark.parametrize(
     "line", ["[NOTE]: https://example.invalid/x", "[MAJOR]: <https://example.invalid/x>"]
 )

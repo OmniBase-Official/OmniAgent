@@ -96,11 +96,11 @@ KNOWN_EXTENSIONS = frozenset(
 )
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
-# A tag may follow quote marks, a heading mark, a list marker and bold, and may be followed by a
-# colon. Links and link-reference definitions are excluded in severity_tag.
+# A tag candidate may use mixed-case ASCII letters and follow quote marks, a heading mark, a list
+# marker and bold. Links and link-reference definitions are excluded in severity_tag.
 TAG = re.compile(
     r"^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
-    r"\[(?P<tag>[A-Z][A-Z_-]{1,15})\](?!\(|:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
+    r"\[(?P<tag>[A-Za-z][A-Za-z_-]{1,15})\](?!\(|:[ \t]*<?[A-Za-z][A-Za-z0-9+.-]*://)"
 )
 LINK_REFERENCE_TARGET = re.compile(r":[ \t]+(?:<[^<>\s]+>|[^\s]+)[ \t]*$")
 HEADING = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
