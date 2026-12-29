@@ -1283,6 +1283,33 @@ def test_w6_a_word_in_one_script_is_not_a_claim(repo: Repo, text: str) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+# W7: the free text after the reproduced count on a QA line is read for run claims.
+
+
+@pytest.mark.parametrize(
+    "qa",
+    [
+        "QA: 0 findings (0/0/0/0) - 0 reproduced - not tested: nothing, all tests passed",
+        "QA: 0 findings (0/0/0/0) - 0 reproduced - the suite is green - not tested: Linux",
+        "QA: 0 findings (0/0/0/0) - 0 reproduced - not tested: Linux. The gates passed.",
+    ],
+)
+def test_w7_run_claim_on_the_qa_line_needs_a_label(repo: Repo, qa: str) -> None:
+    assert rules(failures(repo, minimal(repo, "Nothing to report.", qa))) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "qa",
+    [
+        QA_NONE,
+        "QA: 0 findings (0/0/0/0) - 0 reproduced - not tested: Linux pytest, submodules",
+        "QA: 0 findings (0/0/0/0) - 0 reproduced - not tested: nothing; UNVERIFIED: tests pass",
+    ],
+)
+def test_w7_qa_line_without_an_unlabelled_claim_passes(repo: Repo, qa: str) -> None:
+    assert failures(repo, minimal(repo, "Nothing to report.", qa)) == []
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 

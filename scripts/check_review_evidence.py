@@ -1019,7 +1019,11 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
                 "evidence label is not MEASURED, RECORDED, REPORTED or UNVERIFIED",
                 label,
             )
-    for lines, unit in claim_units(parsed):
+    units = claim_units(parsed)
+    for number, line in parsed.prose.items():
+        if QA_START.match(line):  # its free text, such as "not tested:", may claim a run
+            units.append(([number], line.strip()))
+    for lines, unit in units:
         last = lines[-1]
         before = ""
         for first, text in sentences(parsed, lines, unit):

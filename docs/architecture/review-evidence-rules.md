@@ -40,8 +40,9 @@ network and no model, and it never executes or evaluates review text. It prints 
 - A **claim unit** is a paragraph or a list item: a prose line and the prose lines that follow it, joined
   with spaces, so a claim may wrap. A unit ends at a blank line, a fence or the `QA:` line, and a new one
   starts at a heading, a list item, a finding tag, a line that starts with an evidence label, and a line
-  that starts with `Fix:` (each after optional quote marks, list marker and bold). A label covers its
-  own sentence only (E7); give each run claim its own label.
+  that starts with `Fix:` (each after optional quote marks, list marker and bold). Each `QA:` line
+  is a claim unit of its own, so its free text (`not tested: ...`) is read too. A label covers its own sentence only (E7); give each run claim its own
+  label.
 - Quote code from the diff in a **fenced block**. A fence whose info word is `suggestion` holds
   proposed code; `console`, `output`, `text`, `log`, `shell`, `sh`, `bash`, `powershell`, `pwsh`,
   `ps1` or `cmd` hold command output. Neither kind is checked as a quote. A line that is only `...`
