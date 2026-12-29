@@ -372,17 +372,20 @@ def split_lines(text: str) -> list[str]:
 
 
 def severity_tag(line: str) -> str | None:
-    """Return a tag candidate while excluding prose links and headings."""
+    """Return a tag candidate while excluding prose links and headings.
+
+    A known severity word is always a tag, so a definition-shaped finding still needs a citation.
+    """
     match = TAG.match(line)
     if not match:
         return None
     tag = match["tag"]
     normalized_tag = tag.upper()
+    if normalized_tag in SEVERITY or normalized_tag in OTHER_SEVERITIES:
+        return tag
     suffix = line[match.end() :]
     if LINK_REFERENCE_DEFINITION.match(suffix):
         return None
-    if normalized_tag in SEVERITY or normalized_tag in OTHER_SEVERITIES:
-        return tag
     if HEADING.match(line) or suffix.startswith(("[", "(")):
         return None
     return tag

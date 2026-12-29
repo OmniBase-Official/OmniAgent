@@ -370,11 +370,36 @@ def test_n4_mixed_case_severity_candidate_fails_e2(repo: Repo) -> None:
     assert rules(failures(repo, minimal(repo, "- [Blocker] nothing cited here"))) == ["E2"]
 
 
-@pytest.mark.parametrize(
-    "line", ["[NOTE]: https://example.invalid/x", "[MAJOR]: <https://example.invalid/x>"]
-)
+@pytest.mark.parametrize("line", ["[NOTE]: https://example.invalid/x", "[NOTE]: <./docs/x.md>"])
 def test_f1_link_reference_definition_is_not_a_tag(repo: Repo, line: str) -> None:
     assert failures(repo, minimal(repo, line)) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("- [BLOCKER]: Sandbox (junction escape)", ["E3", "E9"]),
+        ("- [MAJOR]: Regression (see below)", ["E3", "E9"]),
+        ("- [MINOR]: Typo", ["E3", "E9"]),
+        ('- [BLOCKER]: parser "drops the guard"', ["E3", "E9"]),
+        ('- [MAJOR]: docs/x.md "stale"', ["E3", "E9"]),
+        ("[MAJOR]: <https://example.invalid/x>", ["E3", "E9"]),
+        ("- [HIGH]: Typo", ["E2"]),
+        ("[CRIT]: ./docs/x.md", ["E2"]),
+    ],
+)
+def test_v3_known_severity_word_is_never_a_link_reference_definition(
+    repo: Repo, line: str, expected: list[str]
+) -> None:
+    assert rules(failures(repo, minimal(repo, line))) == expected
+
+
+def test_v3_uncited_definition_shaped_finding_fails_e3_when_the_qa_line_counts_it(
+    repo: Repo,
+) -> None:
+    qa = "QA: 1 findings (1/0/0/0) - 0 reproduced - not tested: nothing"
+    text = minimal(repo, "- [BLOCKER]: Sandbox (junction escape)", qa=qa)
+    assert rules(failures(repo, text)) == ["E3"]
 
 
 @pytest.mark.parametrize(
