@@ -1244,6 +1244,45 @@ def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+# W6: E7 matches after NFKC with format characters dropped, and a word that mixes Latin letters
+# with Cyrillic or Greek letters fails E7 wherever it stands.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All tests pa\u200bssed.",
+        "All tests pas\u00adsed.",
+        "All tests pa\u2060ssed.",
+        "All tests \uff50\uff41\uff53\uff53\uff45\uff44.",
+        "\uff54\uff45\uff53\uff54\uff53 passed.",
+        "All tests p\u0430ssed.",
+        "All t\u0435sts passed.",
+        "All tests \u03c1assed.",
+        "MEASURED: `python -m pytest -q` -> 3 p\u0430ssed",
+    ],
+    ids=[
+        "zero-width-space", "soft-hyphen", "word-joiner", "fullwidth-result", "fullwidth-noun",
+        "cyrillic-a", "cyrillic-e", "greek-rho", "labelled-look-alike",
+    ],
+)
+def test_w6_hidden_or_look_alike_letters_do_not_hide_a_claim(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The word \u043f\u0440\u0438\u0432\u0435\u0442 is Cyrillic only.",
+        "The letter \u03bb names the parser.",
+        "The parser reads \u0e44\u0e17\u0e22 text.",
+    ],
+    ids=["cyrillic-word", "greek-letter", "thai-word"],
+)
+def test_w6_a_word_in_one_script_is_not_a_claim(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 

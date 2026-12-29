@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,6 +161,11 @@ RUN_TENSE = re.compile(
     r"|(?:\b(?:have|has|had|was|were|been|being)|['\u2019]ve)\s+run\b",
     re.IGNORECASE,
 )
+# E7 matches text folded by fold(); a word that mixes Latin letters with Cyrillic or Greek letters
+# is a look-alike that could hide a run word, so it fails E7 wherever it stands.
+LETTERS = re.compile(r"[^\W\d_]+")
+LOOK_ALIKE = re.compile(r"[\u0370-\u03ff\u0400-\u052f]")
+ASCII_LETTER = re.compile(r"[A-Za-z]")
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 ABBREVIATIONS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "no."})
@@ -972,6 +978,20 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     return found
 
 
+def fold(text: str) -> str:
+    """``text`` with every format character (Unicode category Cf) dropped, then NFKC-normalized,
+    so a zero-width character or a fullwidth letter cannot hide a word from E7."""
+    kept = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return unicodedata.normalize("NFKC", kept)
+
+
+def mixes_scripts(text: str) -> bool:
+    """Whether a word of ``text`` holds both a Latin letter and a Cyrillic or Greek letter."""
+    return any(
+        ASCII_LETTER.search(word) and LOOK_ALIKE.search(word) for word in LETTERS.findall(text)
+    )
+
+
 def claims_a_run(text: str, before: str = "") -> bool:
     """Whether a sentence claims a run result under E7.
 
@@ -1005,9 +1025,12 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
         for first, text in sentences(parsed, lines, unit):
             prose = SPAN.sub(" ", text)  # a label inside backticks is a name
             labels = set(LABEL.findall(prose))
-            opened = SPAN.sub(r" \1 ", text)
+            opened = fold(SPAN.sub(r" \1 ", text))
             claims = claims_a_run(opened, before)
             before = opened
+            if mixes_scripts(opened):
+                checker.fail(first, "E7", "word mixes Latin with Cyrillic or Greek letters", text)
+                continue
             if not claims and not labels & {"MEASURED", "RECORDED"}:
                 continue
             if not labels:
