@@ -700,6 +700,23 @@ def test_r1_run_result_after_fix_still_needs_a_label(repo: Repo, text: str) -> N
 @pytest.mark.parametrize(
     "text",
     [
+        "After the change all tests pass.",
+        "With this change the suite is green.",
+        "I can confirm all 3923 tests passed.",
+        "Every test you would expect passed.",
+        "If anything the suite is green now.",
+        "Fix: applied, and with that change all tests pass now.",
+    ],
+)
+def test_n1_plain_run_claims_need_labels_despite_unrelated_proposal_words(
+    repo: Repo, text: str
+) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "RECORDED: `python -m ruff check .` -> clean. The full pytest run: 3890 passed.",
         "MEASURED: `python -m ruff check .` -> clean. MEASURED: the suite is green.",
     ],

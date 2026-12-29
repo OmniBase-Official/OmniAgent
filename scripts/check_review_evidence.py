@@ -142,10 +142,15 @@ EXIT_CLAIM = re.compile(
     r"[^.;,\n]{0,40}?\b(?:exits?|returned(?:\s+exit)?|returns\s+exit)\s+-?[0-9]+\b",
     re.IGNORECASE,
 )
-# A run word in a clause that holds one of these words proposes; it does not claim (E7).
-PROPOSING = frozenset(
-    {"so", "until", "unless", "if", "should", "will", "would", "must", "can", "could", "need",
-     "needs", "make", "makes", "add", "change", "keep", "stay", "stays", "raise", "return"}
+# In a Fix: unit these words can propose a run claim when they occur before its run word (E7).
+FIX_PROPOSING = frozenset(
+    {"until", "unless", "need", "needs", "make", "makes", "stay", "stays", "raise", "return"}
+)
+MODAL_PROPOSAL = re.compile(
+    r"\b(?:should|must|will|would|could|can)\s+"
+    r"(?:be\s+)?(?:run|re-?ran|executed?|pass(?:es|ed)?|green|fail(?:s|ed)?|red|clean|"
+    r"exit(?:s|ed)?|return(?:s|ed)?)\b",
+    re.IGNORECASE,
 )
 CLAUSE_BREAK = re.compile(r"[,;:!?]|\.\s")
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
@@ -949,15 +954,21 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
 
 
 def claims_a_run(prose: str, *, fix_unit: bool) -> bool:
-    """Whether ``prose`` (spans removed) holds a run claim that no proposing word turns into a
-    proposal. In a ``Fix:`` unit an exit status is always a proposal."""
+    """Whether ``prose`` holds a run claim not phrased as a proposal under E7."""
     patterns = [RUN_CLAIM] if fix_unit else [RUN_CLAIM, EXIT_CLAIM]
     for pattern in patterns:
         for match in pattern.finditer(prose):
             breaks = [b.end() for b in CLAUSE_BREAK.finditer(prose, 0, match.start())]
-            clause = prose[(breaks[-1] if breaks else 0) : match.end()]
-            if not PROPOSING & set(re.findall(r"[a-z]+", clause.lower())):
-                return True
+            clause_start = breaks[-1] if breaks else 0
+            clause = prose[clause_start:match.end()]
+            if fix_unit and FIX_PROPOSING & set(re.findall(r"[a-z]+", clause.lower())):
+                continue
+            if any(
+                modal.start() < match.end() and modal.end() > match.start()
+                for modal in MODAL_PROPOSAL.finditer(prose, clause_start, match.end())
+            ):
+                continue
+            return True
     return False
 
 
