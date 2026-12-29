@@ -1178,6 +1178,41 @@ def test_w3_run_tense_or_short_exit_without_a_test_noun_is_not_a_claim(
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
+# W5: failures and errors are run result words; linters, hooks, pipelines, workflows, jobs, reruns
+# and the type checker are test nouns. "The checker" alone is not one (N3 and R3 keep passing).
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pytest reported no failures on the tip.",
+        "The suite has zero failures.",
+        "mypy shows no errors.",
+        "The type checker is clean on the tip.",
+        "The linters are green.",
+        "Lint is clean.",
+        "pre-commit passed on the tip.",
+        "The hooks passed.",
+        "The pipeline passed on main.",
+        "The workflow passed on main.",
+        "The job failed on Linux.",
+        "The rerun passed.",
+        "The re-runs failed.",
+        "The module shows 3 errors.",
+    ],
+)
+def test_w5_failure_words_and_more_test_nouns_are_claims(repo: Repo, text: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The error message is bounded.", "No failure mode is left open in the parser."],
+)
+def test_w5_failure_word_without_a_test_noun_is_not_a_claim(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 # --------------------------------------------------------------------------- E8 labels
 
 

@@ -132,12 +132,16 @@ IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?
 WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # E7 fails closed: these words claim a run in any tense, mood or wording; there are no proposal
 # words. A proposal carries a label (UNVERIFIED) or is reworded.
-RESULT_WORDS = r"(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing)?|green|red|clean|succeed(?:s|ed|ing)?)"
+RESULT_WORDS = (
+    r"(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|errors?|green|red|clean|succeed(?:s|ed|ing)?)"
+)
 RUN_RESULT = re.compile(r"\b" + RESULT_WORDS + r"\b", re.IGNORECASE)
 RUN_VERB = re.compile(r"\b(?:ran|re-?ran|executed)\b", re.IGNORECASE)
 RUN_COUNT = re.compile(r"\b[0-9]+\s+" + RESULT_WORDS + r"\b", re.IGNORECASE)
 TEST_NOUN = re.compile(
-    r"\b(?:tests?|gates?|suites?|checks?|ruff|mypy|pytest|builds?|ci|runs?)\b", re.IGNORECASE
+    r"\b(?:tests?|gates?|suites?|checks?|ruff|mypy|pytest|builds?|ci|runs?|re-?runs?|lint"
+    r"|linters?|hooks?|pre-commit|pipelines?|workflows?|jobs?|type[ -]checkers?)\b",
+    re.IGNORECASE,
 )
 EXIT_STATUS = re.compile(
     r"\b(?:exit(?:ed|s)?|return(?:ed|s)?)\s+(?:with\s+)?(?:code|status)\s*[=:]?\s*-?[0-9]+\b"
