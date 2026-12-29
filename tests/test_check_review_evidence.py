@@ -573,7 +573,11 @@ def test_e5_cited_files_come_first_when_the_corpus_is_cut(
 
 
 def test_e5_suggestion_and_output_blocks_are_not_quotes(repo: Repo) -> None:
-    extra = "\n```console\nnot in any file\n```\n\n```suggestion\nalso new code\n```\n"
+    # W2: an output fence needs a label in the sentence before it; E5 still does not read it.
+    extra = (
+        "\nREPORTED: the tool printed:\n\n```console\nnot in any file\n```\n\n"
+        "```suggestion\nalso new code\n```\n"
+    )
     assert failures(repo, repo.good() + extra) == []
 
 
@@ -1308,6 +1312,48 @@ def test_w7_run_claim_on_the_qa_line_needs_a_label(repo: Repo, qa: str) -> None:
 )
 def test_w7_qa_line_without_an_unlabelled_claim_passes(repo: Repo, qa: str) -> None:
     assert failures(repo, minimal(repo, "Nothing to report.", qa)) == []
+
+
+# W2 (owner's choice, 2026-12-29): every console, output, text or log fence needs one of the four
+# labels in the last prose sentence before it, whatever the fence holds.
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Gates on the tip:\n\n```console\n3890 passed, 8 skipped\n```",
+        "Gates on the tip:\n\n```text\nruff: All checks passed!\npytest: 3890 passed\n```",
+        "```output\nok\n```",
+        "The log:\n```log\nok\n```",
+        "MEASURED: `python -m pytest -q` -> output below. The run gave:\n\n```console\nok\n```",
+        "REPORTED: SE 16 saw:\n\n```text\nok\n```\n\n```log\nmore\n```",
+        "The tool said `MEASURED output`:\n\n```console\nok\n```",
+    ],
+    ids=[
+        "console", "text", "after-heading", "log-no-blank", "label-in-earlier-sentence",
+        "after-another-fence", "label-in-span",
+    ],
+)
+def test_w2_output_fence_without_a_label_before_it_fails_e7(repo: Repo, body: str) -> None:
+    assert rules(failures(repo, minimal(repo, body))) == ["E7"]
+
+
+def test_w2_output_fence_on_the_first_line_fails_e7(repo: Repo) -> None:
+    assert rules(failures(repo, "```console\nok\n```\n" + repo.good())) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "MEASURED: `python -m pytest -q` gave:\n\n```console\n3 passed\n```",
+        "REPORTED: SE 16 saw:\n\n```text\n3 passed\n```",
+        "The command:\n\n```powershell\npython -m pytest\n```",
+        "- UNVERIFIED: the log should read:\n  ```text\n  ok\n  ```",
+    ],
+    ids=["measured", "reported", "shell-fence", "list-item"],
+)
+def test_w2_labelled_output_fence_or_shell_fence_passes(repo: Repo, body: str) -> None:
+    assert failures(repo, minimal(repo, body)) == []
 
 
 # --------------------------------------------------------------------------- E8 labels

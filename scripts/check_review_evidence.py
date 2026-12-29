@@ -67,6 +67,8 @@ NOT_QUOTES = frozenset(
     }
 )
 OUTPUT_FENCES = NOT_QUOTES - {"suggestion"}
+# Fences that show what a command printed: each needs a label in the sentence before it (E7).
+RESULT_FENCES = frozenset({"console", "output", "text", "log"})
 KNOWN_EXTENSIONS = frozenset(
     {
         "py",
@@ -1048,6 +1050,37 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
             if not commands or not output:
                 message = "MEASURED or RECORDED claim lacks a `command` and its output"
                 checker.fail(first, "E7", message, text)
+    check_output_fences(checker, parsed, units)
+
+
+def check_output_fences(
+    checker: Checker, parsed: Parsed, units: list[tuple[list[int], str]]
+) -> None:
+    """E7: a fence that shows command output carries a label in the sentence before it."""
+    unit_of = {number: (lines, unit) for lines, unit in units for number in lines}
+    for fence in parsed.fences:
+        if fence.info not in RESULT_FENCES:
+            continue
+        introduced = sentence_before(parsed, fence.line, unit_of)
+        if not LABEL.search(SPAN.sub(" ", introduced)):
+            message = "output fence has no evidence label in the sentence before it"
+            checker.fail(fence.line, "E7", message, introduced)
+
+
+def sentence_before(
+    parsed: Parsed, number: int, unit_of: dict[int, tuple[list[int], str]]
+) -> str:
+    """The last sentence of the claim unit that holds the last non-blank line before line
+    ``number``; empty when that line is not prose (it is in another fence) or there is none."""
+    for earlier in range(number - 1, 0, -1):
+        if not parsed.lines[earlier - 1].strip():
+            continue
+        found = unit_of.get(earlier)
+        if found is None:
+            return ""
+        told = sentences(parsed, *found)
+        return told[-1][1] if told else ""
+    return ""
 
 
 def next_is_output(parsed: Parsed, number: int, fence_starts: dict[int, Fence]) -> bool:
