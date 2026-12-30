@@ -1300,6 +1300,36 @@ def test_y2_every_look_alike_entry_is_read(key: int) -> None:
     assert cre.fold(chr(key)) == cre.LOOK_ALIKE_LETTERS[key]
 
 
+# Y6: an independent copy of the look-alike table, written out here and not imported, so dropping
+# or changing one entry of LOOK_ALIKE_LETTERS turns its own row red.
+LOOK_ALIKES = [
+    ("\u0410", "A"), ("\u0412", "B"), ("\u0415", "E"), ("\u0405", "S"), ("\u0406", "I"),
+    ("\u0408", "J"), ("\u041a", "K"), ("\u041c", "M"), ("\u041d", "H"), ("\u041e", "O"),
+    ("\u0420", "P"), ("\u0421", "C"), ("\u0422", "T"), ("\u0425", "X"), ("\u0423", "Y"),
+    ("\u04ae", "Y"), ("\u051a", "Q"), ("\u051c", "W"), ("\u04c0", "I"), ("\u0430", "a"),
+    ("\u0435", "e"), ("\u0455", "s"), ("\u0456", "i"), ("\u0458", "j"), ("\u043e", "o"),
+    ("\u0440", "p"), ("\u0441", "c"), ("\u0443", "y"), ("\u0445", "x"), ("\u04af", "y"),
+    ("\u04bb", "h"), ("\u0501", "d"), ("\u051b", "q"), ("\u051d", "w"), ("\u0475", "v"),
+    ("\u04cf", "l"), ("\u0391", "A"), ("\u0392", "B"), ("\u0395", "E"), ("\u0396", "Z"),
+    ("\u0397", "H"), ("\u0399", "I"), ("\u039a", "K"), ("\u039c", "M"), ("\u039d", "N"),
+    ("\u039f", "O"), ("\u03a1", "P"), ("\u03a4", "T"), ("\u03a5", "Y"), ("\u03a7", "X"),
+    ("\u03f9", "C"), ("\u03b1", "a"), ("\u03b9", "i"), ("\u03ba", "k"), ("\u03bd", "v"),
+    ("\u03bf", "o"), ("\u03c1", "p"), ("\u03c5", "u"), ("\u03f2", "c"), ("\u03f3", "j"),
+    ("\u057d", "u"), ("\u0585", "o"), ("\u0570", "h"), ("\u0261", "g"), ("\u0251", "a"),
+]
+
+
+@pytest.mark.parametrize(
+    ("letter", "latin"), LOOK_ALIKES, ids=[f"U+{ord(letter):04X}" for letter, _ in LOOK_ALIKES]
+)
+def test_y6_each_look_alike_letter_folds_to_its_latin_letter(letter: str, latin: str) -> None:
+    assert cre.fold(letter) == latin
+
+
+def test_y6_the_table_holds_no_letter_the_copy_does_not() -> None:
+    assert {chr(key) for key in cre.LOOK_ALIKE_LETTERS} == {letter for letter, _ in LOOK_ALIKES}
+
+
 @pytest.mark.parametrize(
     "text",
     [
