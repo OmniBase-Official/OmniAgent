@@ -1248,8 +1248,8 @@ def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
-# W6: E7 matches after NFKC with format characters dropped, and a word that mixes Latin letters
-# with Cyrillic or Greek letters fails E7 wherever it stands.
+# W6, X2: E7 matches after format characters are dropped, NFKC, and Cyrillic and Greek letters
+# that look Latin are read as the Latin letter.
 
 
 @pytest.mark.parametrize(
@@ -1263,11 +1263,16 @@ def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
         "All tests p\u0430ssed.",
         "All t\u0435sts passed.",
         "All tests \u03c1assed.",
-        "MEASURED: `python -m pytest -q` -> 3 p\u0430ssed",
+        "The \u0421\u0406 passed.",
+        "All \u0422\u0415\u0405\u0422\u0405 passed.",
+        "All tests \u0440\u0430\u0455\u0455\u0435\u0501.",
+        "\u041c\u0415\u0410SURED: `python -m pytest -q` -> 3 passed",
+        "\u03a1\u03a5\u03a4\u0395ST passed.",
     ],
     ids=[
         "zero-width-space", "soft-hyphen", "word-joiner", "fullwidth-result", "fullwidth-noun",
-        "cyrillic-a", "cyrillic-e", "greek-rho", "labelled-look-alike",
+        "cyrillic-a", "cyrillic-e", "greek-rho", "whole-cyrillic-ci", "whole-cyrillic-tests",
+        "whole-cyrillic-result", "look-alike-label-is-no-label", "greek-capitals",
     ],
 )
 def test_w6_hidden_or_look_alike_letters_do_not_hide_a_claim(repo: Repo, text: str) -> None:
@@ -1280,10 +1285,16 @@ def test_w6_hidden_or_look_alike_letters_do_not_hide_a_claim(repo: Repo, text: s
         "The word \u043f\u0440\u0438\u0432\u0435\u0442 is Cyrillic only.",
         "The letter \u03bb names the parser.",
         "The parser reads \u0e44\u0e17\u0e22 text.",
+        "MEASURED: `python -m pytest -q` -> 3 p\u0430ssed",
+        "Latency is 5\u00b5s here.",
+        "Latency is 5\u03bcs here.",
     ],
-    ids=["cyrillic-word", "greek-letter", "thai-word"],
+    ids=[
+        "cyrillic-word", "greek-letter", "thai-word", "labelled-look-alike", "micro-sign",
+        "greek-mu",
+    ],
 )
-def test_w6_a_word_in_one_script_is_not_a_claim(repo: Repo, text: str) -> None:
+def test_w6_one_script_words_units_and_labelled_look_alikes_pass(repo: Repo, text: str) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
 
 
