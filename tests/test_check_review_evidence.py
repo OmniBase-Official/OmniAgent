@@ -1300,6 +1300,50 @@ def test_y2_every_look_alike_entry_is_read(key: int) -> None:
     assert cre.fold(chr(key)) == cre.LOOK_ALIKE_LETTERS[key]
 
 
+# Y4: a sentence also ends at a stop followed by closing marks, and at the wide stops, so the label
+# of the next sentence does not cover it.
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "**The tests passed.**",
+        "_The tests passed._",
+        "(The tests passed.)",
+        "[The tests passed.]",
+        '"The tests passed."',
+        "\u201cThe tests passed.\u201d",
+        "'The tests passed.'",
+        "\u2018The tests passed.\u2019",
+        "The tests passed\uff0e",
+        "The tests passed\u3002",
+        "The tests passed\u2026",
+        "The tests passed\uff01",
+        "Did the tests pass\uff1f",
+    ],
+    ids=[
+        "bold", "italic", "parenthesis", "bracket", "double-quote", "curly-quote", "single-quote",
+        "curly-single-quote", "fullwidth-stop", "ideographic-stop", "ellipsis", "fullwidth-bang",
+        "fullwidth-question",
+    ],
+)
+def test_y4_sentence_end_before_closing_marks_or_a_wide_stop(repo: Repo, claim: str) -> None:
+    text = repo.good() + f"\n{claim} UNVERIFIED: the docs build on Linux.\n"
+    assert rules(failures(repo, text)) == ["E7"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**UNVERIFIED: the tests passed.** UNVERIFIED: the docs build on Linux.",
+        "UNVERIFIED: the gates pass, e.g.) ruff is clean.",
+    ],
+    ids=["label-inside-bold", "abbreviation-before-mark"],
+)
+def test_y4_labelled_sentences_and_abbreviations_still_pass(repo: Repo, text: str) -> None:
+    assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
 # Y3: invisible characters that are not category Cf (the rest of Default_Ignorable_Code_Point) are
 # dropped too, for E7 and E8 alike.
 

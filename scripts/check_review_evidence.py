@@ -195,7 +195,10 @@ LOOK_ALIKE_LETTERS = str.maketrans(
     }
 )
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.
-SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+# A stop, then any closing marks, then a space or the end.
+SENTENCE_END = re.compile(
+    r"[.!?\u2026\u3002\uff0e\uff01\uff1f][)\]\"'\u2019\u201d*_]*(?=\s|$)"
+)
 ABBREVIATIONS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "no."})
 LIST_ITEM = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+")
 # Quote marks, then an optional list marker and bold: what may come before a label or a Fix:.
@@ -982,12 +985,12 @@ def claim_units(parsed: Parsed) -> list[tuple[list[int], str]]:
 
 
 def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, str]]:
-    """``unit`` cut after each `.`, `!` or `?` that ends a sentence, outside inline spans and
+    """``unit`` cut after each stop that ends a sentence (SENTENCE_END), outside inline spans and
     not after an abbreviation, as (review line the sentence starts on, sentence)."""
     masked = SPAN.sub(lambda match: "`" + "x" * (len(match.group(0)) - 2) + "`", unit)
     cuts = [0]
     for stop in SENTENCE_END.finditer(masked):
-        word = masked[: stop.end()].rsplit(maxsplit=1)[-1].lower()
+        word = masked[: stop.start() + 1].rsplit(maxsplit=1)[-1].lower()  # ends at the stop
         if word not in ABBREVIATIONS:
             cuts.append(stop.end())
     cuts.append(len(unit))
