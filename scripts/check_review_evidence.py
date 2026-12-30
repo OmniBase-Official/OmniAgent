@@ -205,6 +205,7 @@ SENTENCE_END = re.compile(
     r"[.!?\u2026\u3002\uff0e\uff01\uff1f][)\]\"'\u2019\u201d*_]*(?=\s|$)"
 )
 ABBREVIATIONS = frozenset({"e.g.", "i.e.", "etc.", "vs.", "cf.", "no."})
+OPENING_MARKS = "([\"'\u2018\u201c*_"
 LIST_ITEM = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:[-*+]|[0-9]{1,3}[.)])[ \t]+")
 # Quote marks, then an optional list marker and bold: what may come before a label or a Fix:.
 LINE_LEAD = r"^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]{1,3}[.)])[ \t]+)?(?:\*\*)?"
@@ -1024,6 +1025,7 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
     cuts = [0]
     for stop in SENTENCE_END.finditer(masked):
         word = masked[: stop.start() + 1].rsplit(maxsplit=1)[-1].lower()  # ends at the stop
+        word = word.lstrip(OPENING_MARKS)  # "(e.g." is the abbreviation "e.g."
         if word not in ABBREVIATIONS:
             cuts.append(stop.end())
     cuts.append(len(unit))

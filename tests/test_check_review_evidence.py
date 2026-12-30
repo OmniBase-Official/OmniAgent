@@ -1337,11 +1337,29 @@ def test_y4_sentence_end_before_closing_marks_or_a_wide_stop(repo: Repo, claim: 
     [
         "**UNVERIFIED: the tests passed.** UNVERIFIED: the docs build on Linux.",
         "UNVERIFIED: the gates pass, e.g.) ruff is clean.",
+        "UNVERIFIED: the gates pass (e.g. ruff is clean).",
+        "UNVERIFIED: the gates pass [i.e. ruff is clean].",
+        "UNVERIFIED: the gates pass \u201ce.g. ruff is clean\u201d.",
+        'UNVERIFIED: the gates pass "e.g. ruff is clean".',
+        "UNVERIFIED: the gates pass 'e.g. ruff is clean'.",
+        "UNVERIFIED: the gates pass \u2018e.g. ruff is clean\u2019.",
+        "UNVERIFIED: the gates pass *e.g. ruff is clean on the tip*.",
+        "UNVERIFIED: the gates pass _e.g. ruff is clean on the tip_.",
     ],
-    ids=["label-inside-bold", "abbreviation-before-mark"],
+    ids=[
+        "label-inside-bold", "abbreviation-before-mark", "abbreviation-after-parenthesis",
+        "abbreviation-after-bracket", "abbreviation-after-quote", "abbreviation-after-double-quote",
+        "abbreviation-after-single-quote", "abbreviation-after-curly-single-quote",
+        "abbreviation-after-star", "abbreviation-after-underscore",
+    ],
 )
 def test_y4_labelled_sentences_and_abbreviations_still_pass(repo: Repo, text: str) -> None:
     assert failures(repo, repo.good() + f"\n{text}\n") == []
+
+
+def test_sentence_that_ends_inside_parentheses_is_still_cut(repo: Repo) -> None:
+    text = repo.good() + "\nThe tests passed (it was quick.) UNVERIFIED: the docs build on Linux.\n"
+    assert rules(failures(repo, text)) == ["E7"]
 
 
 # Y3: invisible characters that are not category Cf (the rest of Default_Ignorable_Code_Point) are
