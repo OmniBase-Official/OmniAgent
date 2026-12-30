@@ -1102,14 +1102,18 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
 def check_output_fences(
     checker: Checker, parsed: Parsed, units: list[tuple[list[int], str]]
 ) -> None:
-    """E7: a fence that shows command output carries a label in the sentence before it."""
+    """E7: a fence that shows command output, or a suggestion fence whose body claims a run,
+    carries a label in the sentence before it."""
     unit_of = {number: (lines, unit) for lines, unit in units for number in lines}
     for fence in parsed.fences:
-        if fence.info not in OUTPUT_FENCES:
+        if fence.info in OUTPUT_FENCES:
+            message = "output fence has no evidence label in the sentence before it"
+        elif fence.info == "suggestion" and claims_a_run(fold(" ".join(fence.body))):
+            message = "suggestion fence claims a run and has no evidence label before it"
+        else:
             continue
         introduced = sentence_before(parsed, fence.line, unit_of)
         if not LABEL.search(SPAN.sub(" ", introduced)):
-            message = "output fence has no evidence label in the sentence before it"
             checker.fail(fence.line, "E7", message, introduced)
 
 
