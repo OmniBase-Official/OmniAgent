@@ -1268,15 +1268,28 @@ def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
         "All tests \u0440\u0430\u0455\u0455\u0435\u0501.",
         "\u041c\u0415\u0410SURED: `python -m pytest -q` -> 3 passed",
         "\u03a1\u03a5\u03a4\u0395ST passed.",
+        "All tests are \u03f2lean.",
     ],
     ids=[
         "zero-width-space", "soft-hyphen", "word-joiner", "fullwidth-result", "fullwidth-noun",
         "cyrillic-a", "cyrillic-e", "greek-rho", "whole-cyrillic-ci", "whole-cyrillic-tests",
         "whole-cyrillic-result", "look-alike-label-is-no-label", "greek-capitals",
+        "greek-lunate-sigma",
     ],
 )
 def test_w6_hidden_or_look_alike_letters_do_not_hide_a_claim(repo: Repo, text: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{text}\n")) == ["E7"]
+
+
+# Y2: NFKC changes some keys (U+03F2 becomes final sigma), so the table is read before NFKC too;
+# every entry must be read, or it is dead.
+
+
+@pytest.mark.parametrize(
+    "key", sorted(cre.LOOK_ALIKE_LETTERS), ids=lambda key: f"U+{key:04X}"
+)
+def test_y2_every_look_alike_entry_is_read(key: int) -> None:
+    assert cre.fold(chr(key)) == cre.LOOK_ALIKE_LETTERS[key]
 
 
 @pytest.mark.parametrize(

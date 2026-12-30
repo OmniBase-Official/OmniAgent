@@ -999,10 +999,12 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
 
 def fold(text: str) -> str:
     """``text`` with every format character (Unicode category Cf) dropped, NFKC-normalized, and
-    each letter of LOOK_ALIKE_LETTERS read as its Latin letter, so a zero-width character, a
-    fullwidth letter or a Cyrillic or Greek look-alike cannot hide a word from E7."""
+    each letter of LOOK_ALIKE_LETTERS read as its Latin letter before and after NFKC (NFKC turns
+    some of them into letters outside the table), so a zero-width character, a fullwidth letter or
+    a look-alike cannot hide a word from E7."""
     kept = "".join(char for char in text if unicodedata.category(char) != "Cf")
-    return unicodedata.normalize("NFKC", kept).translate(LOOK_ALIKE_LETTERS)
+    read = kept.translate(LOOK_ALIKE_LETTERS)
+    return unicodedata.normalize("NFKC", read).translate(LOOK_ALIKE_LETTERS)
 
 
 def claims_a_run(text: str, before: str = "") -> bool:
