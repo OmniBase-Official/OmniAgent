@@ -162,6 +162,11 @@ RUN_TENSE = re.compile(
     r"|(?:\b(?:have|has|had|was|were|been|being)|['\u2019]ve)\s+run\b",
     re.IGNORECASE,
 )
+# Invisible characters that are not category Cf: the rest of Unicode's Default_Ignorable_Code_Point.
+IGNORABLE = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    r"\U000e0000-\U000e0fff]"
+)
 # E7 matches text folded by fold(): these Cyrillic, Greek, Armenian and Latin letters look like the
 # Latin letter they map to, so a run word or a test noun written with them is still read.
 LOOK_ALIKE_LETTERS = str.maketrans(
@@ -1002,11 +1007,12 @@ def sentences(parsed: Parsed, lines: list[int], unit: str) -> list[tuple[int, st
 
 
 def fold(text: str) -> str:
-    """``text`` with every format character (Unicode category Cf) dropped, NFKC-normalized, and
-    each letter of LOOK_ALIKE_LETTERS read as its Latin letter before and after NFKC (NFKC turns
-    some of them into letters outside the table), so a zero-width character, a fullwidth letter or
-    a look-alike cannot hide a word from E7."""
-    kept = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    """``text`` with every invisible character (Unicode category Cf and IGNORABLE) dropped,
+    NFKC-normalized, and each letter of LOOK_ALIKE_LETTERS read as its Latin letter before and after
+    NFKC (NFKC turns some of them into letters outside the table), so an invisible character, a
+    fullwidth letter or a look-alike cannot hide a word from E7 or E8."""
+    shown = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    kept = IGNORABLE.sub("", shown)
     read = kept.translate(LOOK_ALIKE_LETTERS)
     return unicodedata.normalize("NFKC", read).translate(LOOK_ALIKE_LETTERS)
 

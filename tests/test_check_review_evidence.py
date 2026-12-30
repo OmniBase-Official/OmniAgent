@@ -1300,6 +1300,34 @@ def test_y2_every_look_alike_entry_is_read(key: int) -> None:
     assert cre.fold(chr(key)) == cre.LOOK_ALIKE_LETTERS[key]
 
 
+# Y3: invisible characters that are not category Cf (the rest of Default_Ignorable_Code_Point) are
+# dropped too, for E7 and E8 alike.
+
+
+@pytest.mark.parametrize(
+    "mark",
+    ["\u034f", "\ufe0f", "\U000e0100", "\u180b", "\u17b4", "\u3164", "\u115f", "\uffa0"],
+    ids=["cgj", "vs16", "vs17", "mongolian-fvs1", "khmer-aq", "hangul-filler", "choseong-filler",
+         "halfwidth-filler"],
+)
+def test_y3_invisible_mark_does_not_hide_a_claim_or_a_label(repo: Repo, mark: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\nAll tests pas{mark}sed.\n")) == ["E7"]
+    assert rules(failures(repo, repo.good() + f"\nVERI{mark}FIED: it holds.\n")) == ["E8"]
+
+
+IGNORABLE_ENDS = [
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180F, 0x2065, 0x3164, 0xFE00, 0xFE0F, 0xFFA0,
+    0xFFF0, 0xFFF8, 0xE0000, 0xE0FFF,
+]
+
+
+@pytest.mark.parametrize(
+    "point", IGNORABLE_ENDS, ids=[f"U+{point:04X}" for point in IGNORABLE_ENDS]
+)
+def test_y3_fold_drops_each_end_of_every_ignorable_range(point: int) -> None:
+    assert cre.fold(f"pas{chr(point)}sed") == "passed"
+
+
 # Y6: an independent copy of the look-alike table, written out here and not imported, so dropping
 # or changing one entry of LOOK_ALIKE_LETTERS turns its own row red.
 LOOK_ALIKES = [
