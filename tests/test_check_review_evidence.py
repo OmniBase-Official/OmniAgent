@@ -1518,8 +1518,10 @@ def test_y5_labelled_or_real_quoted_fence_passes(repo: Repo, body: str) -> None:
         "Gates on the tip:\n\n```suggestion\n3890 passed, 8 skipped\n```",
         "Fix:\n\n```suggestion\n# all tests pass now\nreturn sandbox.read(path)\n```",
         "Gates:\n\n```suggestion\n3890 pa\u200bssed\n```",
+        "Fix:\n\n```suggestion\n// the suite is green again\nreturn sandbox.read(path);\n```",
+        "Fix:\n\n```suggestion\nreturn sandbox.read(path)  # exit code 0 on the tip\n```",
     ],
-    ids=["run-record", "claim-in-a-comment", "folded-body"],
+    ids=["run-record", "claim-in-a-comment", "folded-body", "slash-comment", "record-after-code"],
 )
 def test_q1_suggestion_fence_that_claims_a_run_needs_a_label(repo: Repo, body: str) -> None:
     assert rules(failures(repo, minimal(repo, body))) == ["E7"]
@@ -1530,8 +1532,11 @@ def test_q1_suggestion_fence_that_claims_a_run_needs_a_label(repo: Repo, body: s
     [
         "UNVERIFIED: after this the suite reads:\n\n```suggestion\n3890 passed\n```",
         "Fix:\n\n```suggestion\nif not passed_guard(path):\n    raise ValueError\n```",
+        'Try this:\n\n```suggestion\nif not ok:\n    pytest.fail("bad input")\n```',
+        "Try this:\n\n```suggestion\nerrors = check(paths)\n```",
+        "Try this:\n\n```suggestion\nx = compute(1)\n```",
     ],
-    ids=["labelled", "code-only"],
+    ids=["labelled", "code-only", "pytest-fail-code", "errors-check-code", "plain-code"],
 )
 def test_q1_labelled_or_code_only_suggestion_fence_passes(repo: Repo, body: str) -> None:
     assert failures(repo, minimal(repo, body)) == []

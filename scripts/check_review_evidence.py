@@ -67,6 +67,8 @@ NOT_QUOTES = frozenset(
     }
 )
 # Fences that hold commands and what they printed: each needs a label before it (E7).
+# A comment line of a suggestion fence: read like prose, where a code line is read for records only.
+COMMENT_LINE = re.compile(r"^\s*(?:#|//)")
 OUTPUT_FENCES = NOT_QUOTES - {"suggestion"}
 KNOWN_EXTENSIONS = frozenset(
     {
@@ -1043,6 +1045,20 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFKC", read).translate(LOOK_ALIKE_LETTERS)
 
 
+def records_a_run(text: str) -> bool:
+    """Whether ``text`` holds a run record: a run verb, a count with a run result word, or an
+    explicit exit status (each a claim with no test noun)."""
+    return bool(RUN_VERB.search(text) or RUN_COUNT.search(text) or EXIT_STATUS.search(text))
+
+
+def suggestion_claims_a_run(body: list[str]) -> bool:
+    """Whether a suggestion fence claims a run: its comment lines are read like prose, its code
+    lines only for a run record, so ordinary code such as ``pytest.fail(...)`` is no claim."""
+    comments = [line for line in body if COMMENT_LINE.match(line)]
+    code = [line for line in body if not COMMENT_LINE.match(line)]
+    return claims_a_run(fold(" ".join(comments))) or records_a_run(fold(" ".join(code)))
+
+
 def claims_a_run(text: str, before: str = "") -> bool:
     """Whether a sentence claims a run result under E7.
 
@@ -1050,7 +1066,7 @@ def claims_a_run(text: str, before: str = "") -> bool:
     or a test noun inside an inline span counts like one outside it. ``before`` is the sentence
     right before it in the same claim unit, read the same way; a test noun there counts too.
     """
-    if RUN_VERB.search(text) or RUN_COUNT.search(text) or EXIT_STATUS.search(text):
+    if records_a_run(text):
         return True
     if not TEST_NOUN.search(text) and not TEST_NOUN.search(before):
         return False
@@ -1108,7 +1124,7 @@ def check_output_fences(
     for fence in parsed.fences:
         if fence.info in OUTPUT_FENCES:
             message = "output fence has no evidence label in the sentence before it"
-        elif fence.info == "suggestion" and claims_a_run(fold(" ".join(fence.body))):
+        elif fence.info == "suggestion" and suggestion_claims_a_run(fence.body):
             message = "suggestion fence claims a run and has no evidence label before it"
         else:
             continue
