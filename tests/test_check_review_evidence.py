@@ -1385,6 +1385,22 @@ def test_e8_label_outside_the_four_fails(repo: Repo, label: str) -> None:
     assert rules(failures(repo, repo.good() + f"\n{label}: the docs match.\n")) == ["E8"]
 
 
+# X4 (owner's choice, 2026-12-30): E8 reads the line folded as E7 does.
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "\uff36\uff25\uff32\uff29\uff26\uff29\uff25\uff24",
+        "V\u0415RIFI\u0415D",
+        "VERI\u200bFIED",
+    ],
+    ids=["fullwidth", "cyrillic-e", "zero-width"],
+)
+def test_x4_disguised_label_outside_the_four_fails_e8(repo: Repo, label: str) -> None:
+    assert rules(failures(repo, repo.good() + f"\n{label}: it holds.\n")) == ["E8"]
+
+
 # --------------------------------------------------------------------------- E9 QA line
 
 

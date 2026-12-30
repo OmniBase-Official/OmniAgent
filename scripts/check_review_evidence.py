@@ -1025,7 +1025,7 @@ def check_claims(checker: Checker, parsed: Parsed) -> None:
     for number, line in parsed.prose.items():
         if QA_START.match(line):
             continue
-        for label in OTHER_LABELS.findall(SPAN.sub(" ", line)):
+        for label in OTHER_LABELS.findall(fold(SPAN.sub(" ", line))):  # folded as for E7
             checker.fail(
                 number,
                 "E8",
