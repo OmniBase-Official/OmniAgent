@@ -162,27 +162,31 @@ RUN_TENSE = re.compile(
     r"|(?:\b(?:have|has|had|was|were|been|being)|['\u2019]ve)\s+run\b",
     re.IGNORECASE,
 )
-# E7 matches text folded by fold(): these Cyrillic and Greek letters look like the Latin letter
-# they map to, so a run word or a test noun written with them is still read.
+# E7 matches text folded by fold(): these Cyrillic, Greek, Armenian and Latin letters look like the
+# Latin letter they map to, so a run word or a test noun written with them is still read.
 LOOK_ALIKE_LETTERS = str.maketrans(
     {
         # Cyrillic capitals
         "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u0405": "S", "\u0406": "I",
         "\u0408": "J", "\u041a": "K", "\u041c": "M", "\u041d": "H", "\u041e": "O",
         "\u0420": "P", "\u0421": "C", "\u0422": "T", "\u0425": "X", "\u0423": "Y",
-        "\u04ae": "Y", "\u051a": "Q", "\u051c": "W",
+        "\u04ae": "Y", "\u051a": "Q", "\u051c": "W", "\u04c0": "I",
         # Cyrillic small letters
         "\u0430": "a", "\u0435": "e", "\u0455": "s", "\u0456": "i", "\u0458": "j",
         "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x",
         "\u04af": "y", "\u04bb": "h", "\u0501": "d", "\u051b": "q", "\u051d": "w",
-        "\u0475": "v",
+        "\u0475": "v", "\u04cf": "l",
         # Greek capitals
         "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0396": "Z", "\u0397": "H",
         "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N", "\u039f": "O",
-        "\u03a1": "P", "\u03a4": "T", "\u03a5": "Y", "\u03a7": "X",
+        "\u03a1": "P", "\u03a4": "T", "\u03a5": "Y", "\u03a7": "X", "\u03f9": "C",
         # Greek small letters
         "\u03b1": "a", "\u03b9": "i", "\u03ba": "k", "\u03bd": "v", "\u03bf": "o",
         "\u03c1": "p", "\u03c5": "u", "\u03f2": "c", "\u03f3": "j",
+        # Armenian small letters
+        "\u057d": "u", "\u0585": "o", "\u0570": "h",
+        # Latin letters that are not ASCII
+        "\u0261": "g", "\u0251": "a",
     }
 )
 # E7 reads each sentence of a claim unit on its own: one label covers one sentence.

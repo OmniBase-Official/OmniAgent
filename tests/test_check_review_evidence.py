@@ -1269,12 +1269,20 @@ def test_w4_noun_two_sentences_back_or_in_another_unit_is_not_read(
         "\u041c\u0415\u0410SURED: `python -m pytest -q` -> 3 passed",
         "\u03a1\u03a5\u03a4\u0395ST passed.",
         "All tests are \u03f2lean.",
+        "All tests fai\u04cfed.",
+        "The suite is c\u04cfean.",
+        "C\u04c0 is red on the branch.",
+        "The s\u057dite passed on the tip.",
+        "All tests are \u0261reen.",
+        "The suite p\u0251ssed.",
+        "\u03f9I is red on the branch.",
     ],
     ids=[
         "zero-width-space", "soft-hyphen", "word-joiner", "fullwidth-result", "fullwidth-noun",
         "cyrillic-a", "cyrillic-e", "greek-rho", "whole-cyrillic-ci", "whole-cyrillic-tests",
         "whole-cyrillic-result", "look-alike-label-is-no-label", "greek-capitals",
-        "greek-lunate-sigma",
+        "greek-lunate-sigma", "palochka-l", "palochka-l-clean", "palochka-capital-i",
+        "armenian-u", "script-g", "latin-alpha", "greek-capital-lunate-sigma",
     ],
 )
 def test_w6_hidden_or_look_alike_letters_do_not_hide_a_claim(repo: Repo, text: str) -> None:
