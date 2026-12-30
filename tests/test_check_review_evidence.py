@@ -1342,15 +1342,25 @@ def test_w2_output_fence_on_the_first_line_fails_e7(repo: Repo) -> None:
     assert rules(failures(repo, "```console\nok\n```\n" + repo.good())) == ["E7"]
 
 
+# X1 (owner's choice, 2026-12-30): a shell fence also holds command output, so it needs a label in
+# the sentence before it like any output fence; only a suggestion fence does not.
+
+
+@pytest.mark.parametrize("info", ["shell", "sh", "bash", "powershell", "pwsh", "ps1", "cmd"])
+def test_x1_shell_fence_without_a_label_before_it_fails_e7(repo: Repo, info: str) -> None:
+    body = f"Gates:\n\n```{info}\n$ python -m pytest\n313 passed\n```"
+    assert rules(failures(repo, minimal(repo, body))) == ["E7"]
+
+
 @pytest.mark.parametrize(
     "body",
     [
         "MEASURED: `python -m pytest -q` gave:\n\n```console\n3 passed\n```",
         "REPORTED: SE 16 saw:\n\n```text\n3 passed\n```",
-        "The command:\n\n```powershell\npython -m pytest\n```",
+        "UNVERIFIED: run this:\n\n```powershell\npython -m pytest\n```",
         "- UNVERIFIED: the log should read:\n  ```text\n  ok\n  ```",
     ],
-    ids=["measured", "reported", "shell-fence", "list-item"],
+    ids=["measured", "reported", "labelled-shell-fence", "list-item"],
 )
 def test_w2_labelled_output_fence_or_shell_fence_passes(repo: Repo, body: str) -> None:
     assert failures(repo, minimal(repo, body)) == []

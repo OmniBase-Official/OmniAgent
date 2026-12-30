@@ -66,9 +66,8 @@ NOT_QUOTES = frozenset(
         "cmd",
     }
 )
+# Fences that hold commands and what they printed: each needs a label before it (E7).
 OUTPUT_FENCES = NOT_QUOTES - {"suggestion"}
-# Fences that show what a command printed: each needs a label in the sentence before it (E7).
-RESULT_FENCES = frozenset({"console", "output", "text", "log"})
 KNOWN_EXTENSIONS = frozenset(
     {
         "py",
@@ -1059,7 +1058,7 @@ def check_output_fences(
     """E7: a fence that shows command output carries a label in the sentence before it."""
     unit_of = {number: (lines, unit) for lines, unit in units for number in lines}
     for fence in parsed.fences:
-        if fence.info not in RESULT_FENCES:
+        if fence.info not in OUTPUT_FENCES:
             continue
         introduced = sentence_before(parsed, fence.line, unit_of)
         if not LABEL.search(SPAN.sub(" ", introduced)):
