@@ -98,6 +98,9 @@ KNOWN_EXTENSIONS = frozenset(
 )
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>[^\s`]*)")
+# Block-quote marks before a fence: the fence is read with them stripped, and so are its lines.
+QUOTE_MARKS = re.compile(r"^(?:[ \t]*>)+")
+QUOTE_MARK = re.compile(r"[ \t]*>")
 # A tag candidate may use mixed-case ASCII letters and follow quote marks, a heading mark, a list
 # marker and bold. Link-reference definitions are excluded in severity_tag.
 TAG = re.compile(
@@ -425,28 +428,48 @@ def severity_tag(line: str) -> str | None:
     return tag
 
 
-def parse(text: str) -> Parsed:
-    lines = split_lines(text)
+def unquote(line: str, depth: int) -> str:
+    """``line`` without up to ``depth`` leading block-quote marks."""
+    for _ in range(depth):
+        mark = QUOTE_MARK.match(line)
+        if not mark:
+            break
+        line = line[mark.end() :]
+    return line
+
+
+def split_fences(lines: list[str]) -> tuple[dict[int, str], list[Fence]]:
+    """The prose lines (line number -> text) and the fenced blocks, a fence in a block quote too."""
     prose: dict[int, str] = {}
     fences: list[Fence] = []
     open_fence: Fence | None = None
     close_mark = ""
+    depth = 0
     for number, line in enumerate(lines, 1):
         if open_fence is not None:
-            stripped = line.strip()
+            inner = unquote(line, depth)
+            stripped = inner.strip()
             if stripped and set(stripped) == {close_mark[0]} and len(stripped) >= len(close_mark):
                 open_fence.closed = True
                 open_fence = None
             else:
-                open_fence.body.append(line)
+                open_fence.body.append(inner)
             continue
-        match = FENCE.match(line)
+        quoted = QUOTE_MARKS.match(line)
+        depth = quoted.group(0).count(">") if quoted else 0
+        match = FENCE.match(unquote(line, depth))
         if match:
             open_fence = Fence(number, match["info"].lower(), match["indent"])
             close_mark = match["mark"]
             fences.append(open_fence)
             continue
         prose[number] = line
+    return prose, fences
+
+
+def parse(text: str) -> Parsed:
+    lines = split_lines(text)
+    prose, fences = split_fences(lines)
 
     findings: list[Finding] = []
     unknown: list[tuple[int, str]] = []

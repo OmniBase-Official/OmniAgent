@@ -1472,6 +1472,42 @@ def test_w2_output_fence_without_a_label_before_it_fails_e7(repo: Repo, body: st
     assert rules(failures(repo, minimal(repo, body))) == ["E7"]
 
 
+# Y5 (owner's choice, 2026-12-30): a fence inside a block quote is a fence, so the output-fence
+# label rule and E5 read it like any other.
+
+
+@pytest.mark.parametrize(
+    ("body", "rule"),
+    [
+        ("Gates:\n\n> ```console\n> Success: no issues found in 12 source files\n> ```", "E7"),
+        ("Gates:\n\n> > ```console\n> > ok\n> > ```", "E7"),
+        (
+            (
+                "The guard is in `read_file`:\n\n> ```python\n> def read_file(path):\n"
+                ">     return sandbox.read_safely(path)\n> ```"
+            ),
+            "E5",
+        ),
+        ("The test reads:\n\n> ```python\n> > def test_read_file_refuses_dotdot():\n> ```", "E5"),
+    ],
+    ids=["quoted-console", "nested-quote", "quoted-python", "quote-mark-inside-body"],
+)
+def test_y5_fence_inside_a_block_quote_is_read(repo: Repo, body: str, rule: str) -> None:
+    assert rules(failures(repo, minimal(repo, body))) == [rule]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "> MEASURED: `python -m pytest -q` gave:\n>\n> ```console\n> 3 passed\n> ```",
+        "The test reads:\n\n> ```python\n> def test_read_file_refuses_dotdot():\n> ```",
+    ],
+    ids=["labelled-quoted-console", "quoted-real-code"],
+)
+def test_y5_labelled_or_real_quoted_fence_passes(repo: Repo, body: str) -> None:
+    assert failures(repo, minimal(repo, body)) == []
+
+
 def test_w2_output_fence_on_the_first_line_fails_e7(repo: Repo) -> None:
     assert rules(failures(repo, "```console\nok\n```\n" + repo.good())) == ["E7"]
 

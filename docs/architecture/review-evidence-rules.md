@@ -43,7 +43,9 @@ network and no model, and it never executes or evaluates review text. It prints 
   that starts with `Fix:` (each after optional quote marks, list marker and bold). Each `QA:` line
   is a claim unit of its own, so its free text (`not tested: ...`) is read too. A label covers its
   own sentence only (E7); give each run claim its own label.
-- Quote code from the diff in a **fenced block**. A fence whose info word is `suggestion` holds
+- Quote code from the diff in a **fenced block**. A fence inside a block quote is a fence too: its
+  opening line is read without its `>` marks, and each of its lines without at most as many `>`
+  marks as the opening line has. A fence whose info word is `suggestion` holds
   proposed code; `console`, `output`, `text`, `log`, `shell`, `sh`, `bash`, `powershell`, `pwsh`,
   `ps1` or `cmd` hold command output. Neither kind is checked as a quote. Every output fence (all of
   these except `suggestion`) needs a label in the sentence right before it (E7). A line that is only `...`
