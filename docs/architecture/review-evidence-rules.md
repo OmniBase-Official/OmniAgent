@@ -45,7 +45,8 @@ network and no model, and it never executes or evaluates review text. It prints 
   own sentence only (E7); give each run claim its own label.
 - Quote code from the diff in a **fenced block**. A fence inside a block quote is a fence too: its
   opening line is read without its `>` marks, and each of its lines without at most as many `>`
-  marks as the opening line has. A fence whose info word is `suggestion` holds
+  marks as the opening line has. It ends at its closing line, or at the first line with fewer `>`
+  marks than the opening line (where its block quote ends), which is then read as usual. A fence whose info word is `suggestion` holds
   proposed code; `console`, `output`, `text`, `log`, `shell`, `sh`, `bash`, `powershell`, `pwsh`,
   `ps1` or `cmd` hold command output. Neither kind is checked as a quote. Every output fence (all of
   these except `suggestion`) needs a label in the sentence right before it (E7), and so does a

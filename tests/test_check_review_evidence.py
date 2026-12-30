@@ -1508,6 +1508,27 @@ def test_y5_labelled_or_real_quoted_fence_passes(repo: Repo, body: str) -> None:
     assert failures(repo, minimal(repo, body)) == []
 
 
+# Z2: a fence in a block quote ends where the quote ends (CommonMark), so it cannot swallow the rest
+# of the review.
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "REPORTED: SE 16 saw:\n\n> ```console\n> 3 passed\n\nREPORTED: more prose here.",
+        "REPORTED: SE 16 saw:\n\n> > ```console\n> > 3 passed\n> back to one level.",
+    ],
+    ids=["quote-ends", "quote-gets-shallower"],
+)
+def test_z2_quoted_fence_ends_with_its_block_quote(repo: Repo, body: str) -> None:
+    assert failures(repo, minimal(repo, body)) == []
+
+
+def test_z2_unlabelled_quoted_fence_that_the_quote_ends_still_fails_e7(repo: Repo) -> None:
+    body = "Gates:\n\n> ```console\n> 3 passed\n\nREPORTED: more prose here."
+    assert rules(failures(repo, minimal(repo, body))) == ["E7"]
+
+
 # Q1 (owner's choice, 2026-12-30): a suggestion fence whose body claims a run needs a label in the
 # sentence before it; a suggestion fence of code only does not.
 

@@ -430,6 +430,12 @@ def severity_tag(line: str) -> str | None:
     return tag
 
 
+def quote_depth(line: str) -> int:
+    """How many block-quote marks ``line`` starts with."""
+    quoted = QUOTE_MARKS.match(line)
+    return quoted.group(0).count(">") if quoted else 0
+
+
 def unquote(line: str, depth: int) -> str:
     """``line`` without up to ``depth`` leading block-quote marks."""
     for _ in range(depth):
@@ -448,6 +454,9 @@ def split_fences(lines: list[str]) -> tuple[dict[int, str], list[Fence]]:
     close_mark = ""
     depth = 0
     for number, line in enumerate(lines, 1):
+        if open_fence is not None and quote_depth(line) < depth:
+            open_fence.closed = True  # its block quote ends here, and CommonMark ends the fence too
+            open_fence = None
         if open_fence is not None:
             inner = unquote(line, depth)
             stripped = inner.strip()
@@ -457,8 +466,7 @@ def split_fences(lines: list[str]) -> tuple[dict[int, str], list[Fence]]:
             else:
                 open_fence.body.append(inner)
             continue
-        quoted = QUOTE_MARKS.match(line)
-        depth = quoted.group(0).count(">") if quoted else 0
+        depth = quote_depth(line)
         match = FENCE.match(unquote(line, depth))
         if match:
             open_fence = Fence(number, match["info"].lower(), match["indent"])
