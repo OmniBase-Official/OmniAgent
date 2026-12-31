@@ -1581,6 +1581,27 @@ def test_q1_labelled_or_code_only_suggestion_fence_passes(repo: Repo, body: str)
     assert failures(repo, minimal(repo, body)) == []
 
 
+# Z3 (owner's choice, 2026-12-30): each code line of a suggestion fence is read on its own for a
+# run record, so a number that ends one line and a result word that starts the next are no count.
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Try this:\n\n```suggestion\nretries = 3\nerrors = collect(paths)\n```",
+        "Try this:\n\n```suggestion\nlimit = 2\npassed = run(limit)\n```",
+    ],
+    ids=["count-then-errors", "count-then-passed"],
+)
+def test_z3_suggestion_code_lines_are_read_one_at_a_time(repo: Repo, body: str) -> None:
+    assert failures(repo, minimal(repo, body)) == []
+
+
+def test_z3_run_record_on_a_later_code_line_still_fails_e7(repo: Repo) -> None:
+    body = "Gates on the tip:\n\n```suggestion\nx = compute(1)\n3890 passed, 8 skipped\n```"
+    assert rules(failures(repo, minimal(repo, body))) == ["E7"]
+
+
 def test_w2_output_fence_on_the_first_line_fails_e7(repo: Repo) -> None:
     assert rules(failures(repo, "```console\nok\n```\n" + repo.good())) == ["E7"]
 

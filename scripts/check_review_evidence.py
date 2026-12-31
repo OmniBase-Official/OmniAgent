@@ -1063,10 +1063,13 @@ def records_a_run(text: str) -> bool:
 
 def suggestion_claims_a_run(body: list[str]) -> bool:
     """Whether a suggestion fence claims a run: its comment lines are read like prose, its code
-    lines only for a run record, so ordinary code such as ``pytest.fail(...)`` is no claim."""
+    lines only for a run record, so ordinary code such as ``pytest.fail(...)`` is no claim. Each
+    code line is read on its own: ``retries = 3`` above ``errors = ...`` is no count."""
     comments = [line for line in body if COMMENT_LINE.match(line)]
     code = [line for line in body if not COMMENT_LINE.match(line)]
-    return claims_a_run(fold(" ".join(comments))) or records_a_run(fold(" ".join(code)))
+    return claims_a_run(fold(" ".join(comments))) or any(
+        records_a_run(fold(line)) for line in code
+    )
 
 
 def claims_a_run(text: str, before: str = "") -> bool:
